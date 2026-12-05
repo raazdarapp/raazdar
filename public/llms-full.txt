@@ -502,6 +502,8 @@ No tool makes you invisible on its own. Raazdar can't protect you if:
 
 - Your device is compromised. Spyware on your phone can read the screen. Keep your phone updated and locked. 
 
+- Someone uses your unlocked computer. In a browser, Raazdar stays unlocked across a page refresh until your auto-lock time, so the passcode isn't asked again within that time. Press Lock before you walk away, or switch this off in You → Unlock & auto-lock. 
+
 - Someone knows your passcode. Use a few random words, and set a duress passcode for emergencies. 
 
 - The other person shares your messages. They can photograph their screen. Use disappearing messages and view-once photos. 

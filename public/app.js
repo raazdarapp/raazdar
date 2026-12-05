@@ -18,7 +18,7 @@
 // although Tor already encrypts and authenticates .onion connections. There we use our bundled,
 // audited implementation (pq.js), which is byte-for-byte compatible with the browser's own.
 const IS_ONION = /\.onion$/i.test(location.hostname);
-const APP_VER = "Raazdar 7.10.1"; // the one place the version lives (server, update script and error screen read it); bump sw.js cache too
+const APP_VER = "Raazdar 7.11.0"; // the one place the version lives (server, update script and error screen read it); bump sw.js cache too
 const BUILTIN_CRYPTO = !crypto.subtle && IS_ONION && !!(self.PQ && self.PQ.subtle);
 const subtle = crypto.subtle || (BUILTIN_CRYPTO ? self.PQ.subtle : undefined);
 const $ = (s) => document.querySelector(s);
@@ -220,16 +220,18 @@ const dummyLike = async (ctLen) => ({ v: 3, salt: rand(16), iter: vaultKdf.iter,
 async function writeVault() {
   const blob = await sealVault();
   if (!S || wiping) return;
-  await IDB.set(slot, blob);
+  if (WIN.passive || WIN.leaving) return;
+  await IDB.set(slot, blob); winSay({ t: "saved" });
   // keep the empty slot the same size as the real one, so nobody can tell which slot is used
   if (S.settings.other === "dummy") await IDB.set(otherSlot(), await dummyLike(blob.ct.length));
 }
 let saveT = null, saving = Promise.resolve();
 function persist() {
+  if (WIN.passive || WIN.leaving) return; // a view-only window never writes; the live window does
   clearTimeout(saveT);
   saveT = setTimeout(() => { saving = saving.then(() => (S && !wiping ? writeVault() : null)).catch(() => toast("Couldn't save — device storage full?")); }, 250);
 }
-async function flush() { clearTimeout(saveT); await saving; if (S && !wiping) await writeVault(); }
+async function flush() { clearTimeout(saveT); await saving; if (S && !wiping && !WIN.passive && !WIN.leaving) await writeVault(); }
 const toB64Blob = (b) => JSON.stringify({ v: 3, salt: b64(b.salt), iter: b.iter, ...(b.h && b.h !== "SHA-384" ? { h: b.h } : {}), iv: b64(b.iv), ct: b64(b.ct) });
 const fromB64Blob = (s) => { const j = JSON.parse(s); return { v: 3, salt: unb64(j.salt), iter: j.iter, h: j.h === "SHA-256" ? "SHA-256" : "SHA-384", iv: unb64(j.iv), ct: unb64(j.ct) }; };
 
@@ -2353,7 +2355,7 @@ function passDialog() {
       if (p !== $("#np2").value) return err("#npe", "Passcodes don't match");
       err("#npe", "Checking…");
       if (await openVault(await IDB.get(otherSlot()), p).then(() => true, () => false)) return err("#npe", "Choose a different passcode");
-      vaultSalt = rand(16); vaultKey = await deriveVaultKey(p, vaultSalt, vaultKdf.iter, vaultKdf.h); await flush(); toast("Passcode changed");
+      vaultSalt = rand(16); vaultKey = await deriveVaultKey(p, vaultSalt, vaultKdf.iter, vaultKdf.h); await flush(); await saveResume(true); toast("Passcode changed");
       if (bioIsOn()) { bioOff(); setTimeout(() => toast("Fingerprint unlock was turned off. Turn it on again in You → Unlock & auto-lock"), 2500); }
       if (S.guest) { delete S.guest; LS.del("gpass"); LS.set("autoerase", "0"); persist(); renderYou(); toast("You now have a full, passcode-protected account"); }
     }, "primary"], ["Cancel", () => {}]]);
@@ -2592,7 +2594,7 @@ function retireDisguise() {
 // ---------------- PANIC ----------------
 let wiping = false, onDeleted = null;
 async function panicWipe(dest = "/wipe") {
-  if (wiping) return; wiping = true;
+  if (wiping) return; wiping = true; winSay({ t: "lock" }); // other Raazdar windows close their view too
   $("#shield").classList.remove("hidden"); document.title = "New Tab"; closeModal();
   try {
     if (S) {
@@ -3411,7 +3413,7 @@ function signOutDialog() {
     [["Make a backup first", () => backupDialog(), "primary"], ["Sign out", () => signOutNow(), "danger"], ["Cancel", () => {}]]);
 }
 async function signOutNow() {
-  if (wiping) return; wiping = true;
+  if (wiping) return; wiping = true; await clearResume(); winSay({ t: "lock" });
   bioOff(); // signing out always forgets fingerprint unlock
   try {
     await flush();
@@ -3438,17 +3440,127 @@ async function fetchMove(raw) {
 }
 
 // ---------------- lock / unlock ----------------
-async function lockNow() { if (wiping) return; await flush(); if (NATIVE) try { NATIVE.meshStop(); } catch {} location.reload(); }
+async function lockNow() { if (wiping) return; if (!WIN.passive) await flush(); await clearResume(); winSay({ t: "lock" }); WIN.leaving = true; if (NATIVE) try { NATIVE.meshStop(); } catch {} location.reload(); }
+
+// ---------------- stay unlocked on refresh, and separate windows (browsers) ----------------
+// Refreshing the page no longer asks for the passcode until the auto-lock time has passed. The vault key
+// is handed to the browser's own storage as a non-extractable key (it can't be read out by scripts), tied to
+// this browser tab by a random token, and deleted on Lock, auto-lock, sign-out, panic and erase.
+// Several windows (chats in one, the Work dashboard in another): only ONE window is live at a time (connected,
+// receiving, saving). The others are view-only, refresh themselves whenever the live one saves, and become
+// live when you click in them. A live window in a call stays live.
+const SS = { get: (k) => { try { return sessionStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { sessionStorage.setItem(k, v); } catch {} }, del: (k) => { try { sessionStorage.removeItem(k); } catch {} } };
+const WIN = { id: rid(8), live: false, passive: false, leaving: false, wait: null, ch: null };
+try { if (!NATIVE && window.BroadcastChannel) WIN.ch = new BroadcastChannel("rz-win"); } catch {}
+function winSay(m) { try { WIN.ch && WIN.ch.postMessage({ ...m, from: WIN.id }); } catch {} }
+const RESUME_OK = () => !NATIVE && !BUILTIN_CRYPTO && STORAGE_MODE === "indexeddb" && !!subtle;
+const resumeOn = () => RESUME_OK() && !!S && S.settings.stayUnlocked !== false && !S.guest;
+const resumeSpan = () => Math.min(autoLockMs(), 12 * 3600e3);
+const tokHash = async (t) => b64(new Uint8Array(await subtle.digest("SHA-256", enc.encode("rz-resume|" + t))));
+let resumeAt = 0;
+async function saveResume(force) {
+  if (!resumeOn() || !vaultKey || WIN.passive || WIN.leaving) return;
+  if (!force && Date.now() - resumeAt < 30e3) return; resumeAt = Date.now();
+  let t = SS.get("rz_tab"); if (!t) { t = b64(rand(18)); SS.set("rz_tab", t); }
+  try {
+    const h = await tokHash(t), old = await IDB_RAW.get("resume"), toks = old && old.slot === slot && Array.isArray(old.toks) ? old.toks.filter((x) => x !== h).slice(-7) : [];
+    await IDB_RAW.set("resume", { k: vaultKey, slot, until: Date.now() + resumeSpan(), toks: [...toks, h] });
+  } catch {}
+}
+async function clearResume() { SS.del("rz_tab"); try { if (RESUME_OK()) await IDB_RAW.del("resume"); } catch {} }
+async function readVault(key, sl) { // the newest saved state, opened with a key we already hold
+  const bl = await IDB.get(sl), pt = await aesDec(key, bl.iv, bl.ct, enc.encode("gc3-vault"));
+  return { state: JSON.parse(dec.decode(unpadBytes(pt))), key, salt: bl.salt, kdf: { iter: bl.iter, h: bl.h || "SHA-384" } };
+}
+async function tryResume() {
+  if (!RESUME_OK()) return null;
+  let r = null; try { r = await IDB_RAW.get("resume"); } catch {}
+  if (r && !(+r.until > Date.now())) { await clearResume(); return null; } // tidy up an expired key even when this tab can't use it
+  const t = SS.get("rz_tab"); if (!t) return null;
+  if (!r || !r.k) return null;
+  if (!(+r.until > Date.now())) { await clearResume(); return null; }
+  if (!(r.toks || []).includes(await tokHash(t))) return null;
+  try { const v = await readVault(r.k, r.slot); slot = r.slot; return v; } catch { await clearResume(); return null; }
+}
+function uiSave() { SS.set("rz_ui", JSON.stringify({ c: current || "", d: WD.open ? WD.tab : "" })); }
+function uiRestore() {
+  let u = {}; try { u = JSON.parse(SS.get("rz_ui") || "{}"); } catch {} SS.del("rz_ui");
+  const dashWin = !!SS.get("rz_dashwin"), dash = dashWin ? u.d || SS.get("rz_dashtab") || "overview" : u.d;
+  if (u.c && conv(u.c) && !dashWin) openChat(u.c);
+  if (dash && S.org && S.org.role === "admin") workDash(dash);
+  if (dashWin) document.title = (S.org ? S.org.name + " · " : "") + "Raazdar Work dashboard";
+}
+function winClaim() { // ask the live window (if any) to hand over: "ok", "busy" (in a call) or "none"
+  if (!WIN.ch) return Promise.resolve("none");
+  return new Promise((res) => { const t = setTimeout(() => { WIN.wait = null; res("none"); }, 700); WIN.wait = (a) => { clearTimeout(t); WIN.wait = null; res(a); }; winSay({ t: "want" }); });
+}
+async function enterWeb(v) {
+  if (!RESUME_OK()) return enter(v);
+  const mode = SS.get("rz_mode"); SS.del("rz_mode");
+  if (mode === "passive") return enterPassive(v);
+  const r = await winClaim();
+  if (r === "busy") { setTimeout(() => toast("Raazdar is in a call in your other window, so this one is view-only for now"), 600); return enterPassive(v); }
+  if (r === "ok") { try { v = await readVault(v.key, slot); } catch {} } // the other window just saved: start from its state
+  WIN.live = true; await enter(v); await saveResume(true); uiRestore();
+}
+async function enterPassive(v) {
+  WIN.passive = true; WIN.live = false;
+  S = v.state; vaultKey = v.key; vaultSalt = v.salt; vaultKdf = v.kdf || vaultKdf; S.settings = S.settings || {};
+  try { await loadKeys(); } catch {}
+  show("main"); applyTheme(); renderList(); uiRestore();
+  let bar = $("#viewbar"); if (!bar) { bar = document.createElement("div"); bar.id = "viewbar"; bar.className = "viewbar"; document.body.appendChild(bar); }
+  bar.innerHTML = `👁 <b>View only.</b> Raazdar is live in your other window. Click anywhere here to use it in this window.`;
+}
+let passiveT = null;
+function passiveRefresh() {
+  clearTimeout(passiveT);
+  passiveT = setTimeout(async () => {
+    if (!WIN.passive || !vaultKey) return;
+    try { const v = await readVault(vaultKey, slot); S = v.state; S.settings = S.settings || {}; } catch { return; }
+    renderList(); if (current && conv(current)) renderMessages(true); if (WD.open && S.org) wdRender();
+  }, 300);
+}
+function goLive() {
+  if (WIN.leaving) return; WIN.leaving = true; uiSave(); SS.del("rz_mode");
+  const bar = $("#viewbar"); if (bar) bar.innerHTML = "Switching to this window…";
+  location.reload();
+}
+const grabPassive = (e) => { if (!WIN.passive || WIN.leaving) return; if (e.type === "keydown" && ["Control", "Alt", "Meta", "Shift", "Tab"].includes(e.key)) return; e.preventDefault(); e.stopPropagation(); goLive(); };
+document.addEventListener("pointerdown", grabPassive, true); document.addEventListener("keydown", grabPassive, true);
+if (WIN.ch) WIN.ch.onmessage = async (e) => {
+  const m = e.data || {}; if (!m || m.from === WIN.id) return;
+  if ((m.t === "ok" || m.t === "busy") && m.to === WIN.id) { if (WIN.wait) WIN.wait(m.t); return; }
+  if (m.t === "want" && WIN.live && S && !WIN.leaving) {
+    if (call || gcall) return winSay({ t: "busy", to: m.from });
+    WIN.live = false; await flush(); WIN.leaving = true; winSay({ t: "ok", to: m.from });
+    uiSave(); SS.set("rz_mode", "passive"); location.reload(); return;
+  }
+  if (m.t === "saved" && WIN.passive) return passiveRefresh();
+  if (m.t === "bye" && WIN.passive && document.hasFocus()) return goLive();
+  if (m.t === "lock" && S && !wiping) { WIN.leaving = true; S = null; location.reload(); }
+};
+window.addEventListener("pagehide", () => { if (WIN.live && !WIN.leaving) winSay({ t: "bye" }); });
+// keep "stay unlocked" alive while this window is in use; it runs out after the auto-lock time
+for (const ev of ["pointerdown", "keydown"]) document.addEventListener(ev, () => { if (WIN.live && S) saveResume(); }, { passive: true });
+setInterval(() => { if (WIN.live && S && !document.hidden) saveResume(); }, 60e3);
+// The Work dashboard gets its own window on computers, next to your chats
+function openDash(tab) {
+  if (SS.get("rz_dashwin") || !resumeOn() || !wdWide() || !WIN.ch) return workDash(tab);
+  const w = window.open("/app#dash=" + (tab || "overview"), "rzdash", "popup,width=1320,height=880");
+  if (!w) { toast("Your browser blocked the new window, so the dashboard opens here"); return workDash(tab); }
+  closeModal(); try { w.focus(); } catch {}
+}
 let hiddenAt = 0;
 document.addEventListener("visibilitychange", () => {
   if (!wiping) $("#shield").classList.toggle("hidden", !document.hidden || !S);
   if (document.hidden) hiddenAt = Date.now();
   else {
+    if (WIN.passive) { IDB_RAW.get("resume").then((r) => { if (!r || !(+r.until > Date.now())) { WIN.leaving = true; location.reload(); } }).catch(() => {}); return; }
     if (S && hiddenAt && Date.now() - hiddenAt > autoLockMs()) return lockNow();
     if (S && current && conv(current)) { conv(current).unread = 0; persist(); renderList(); }
   }
 });
-window.addEventListener("pagehide", () => { if (S) flush(); });
+window.addEventListener("pagehide", () => { if (S && !WIN.passive && !WIN.leaving) flush(); });
 
 $("#unlock-form").onsubmit = async (e) => {
   e.preventDefault();
@@ -3465,7 +3577,7 @@ $("#unlock-form").onsubmit = async (e) => {
   if (v) {
     slot = a ? "a" : "b";
     LS.set("fails", "0"); LS.set("seen", String(Date.now())); $("#unlock-pass").value = "";
-    await enter(v);
+    await enterWeb(v);
   } else {
     if (viaBio) { bioOff(); $("#unlock-pass").value = ""; $("#unlock-bio").classList.add("hidden"); err("#unlock-err", BioName() + " unlock is out of date and was turned off. Unlock with your passcode."); btn.disabled = false; btn.textContent = "Unlock"; return; }
     const fails = (+LS.get("fails") || 0) + 1; LS.set("fails", String(fails));
@@ -3512,7 +3624,8 @@ function unlockDialog() {
     : on ? `<h4 class="mt">Fingerprint unlock is on</h4><p class="small">Raazdar opens with your fingerprint or face. Your passcode stays locked in this phone's secure chip.</p><p class="muted small">Under pressure? Tap <b>Use passcode</b> and type your duress passcode instead.</p>`
     : `<h4 class="mt">Fingerprint or face unlock</h4><p class="small">Open Raazdar with your fingerprint instead of typing your passcode. The passcode is locked in this phone's secure chip and only comes out after your fingerprint. It never leaves the phone and is deleted if anyone adds a new fingerprint.</p><input id="bio-pass" type="password" class="mt" placeholder="Type your passcode to turn it on" /><p id="bio-err" class="err"></p>`;
   modal("Unlock & auto-lock", `<p class="small">Lock Raazdar after it's been in the background for:</p><select id="al-sel">${opts.map(([v, l]) => `<option value="${v}"${v === cur ? " selected" : ""}>${l}</option>`).join("")}</select>
-    <p class="muted small">Shorter is safer. Raazdar always locks when you close it or restart the phone.</p>${bio}`,
+    <p class="muted small">Shorter is safer. Raazdar always locks when you close it or restart the phone.</p>
+    ${RESUME_OK() ? `<label class="check mt"><input type="checkbox" id="al-stay" ${S.settings.stayUnlocked !== false ? "checked" : ""}/> Stay unlocked when I refresh this page, until the auto-lock time</label><p class="muted small">Closing the tab or browser, Lock and auto-lock always ask for the passcode again.</p>` : ""}${bio}`,
     [...(NATIVE && can ? [[on ? `Turn off ${bioName()} unlock` : `Turn on ${bioName()} unlock`, async () => {
       if (on) { bioOff(); toast(`${BioName()} unlock is off`); return; }
       const p = $("#bio-pass").value; if (!p) return err("#bio-err", "Type your passcode first");
@@ -3523,7 +3636,8 @@ function unlockDialog() {
       if (r.kind === "enrolled") { toast(`${BioName()} unlock is on ✓`); return; }
       return err("#bio-err", r.kind === "cancel" ? "Cancelled. Nothing was saved." : "Couldn't turn it on on this phone. Nothing was saved.");
     }, on ? "danger" : "primary"]] : []), ["Done", () => {}]]);
-  $("#al-sel").onchange = () => { S.settings.autolock = +$("#al-sel").value; persist(); toast("Auto-lock: " + opts.find(([v]) => v === S.settings.autolock)[1].replace(" (default)", "")); };
+  if ($("#al-stay")) $("#al-stay").onchange = async () => { S.settings.stayUnlocked = $("#al-stay").checked; persist(); if (S.settings.stayUnlocked) { await saveResume(true); toast("Raazdar stays unlocked when you refresh, until auto-lock"); } else { await clearResume(); toast("Refreshing the page will ask for the passcode"); } };
+  $("#al-sel").onchange = () => { S.settings.autolock = +$("#al-sel").value; persist(); saveResume(true); toast("Auto-lock: " + opts.find(([v]) => v === S.settings.autolock)[1].replace(" (default)", "")); };
 }
 
 // ---------------- DPDP consent ----------------
@@ -3633,6 +3747,7 @@ async function start() {
   const add = new URLSearchParams(location.search).get("add");
   if (add) { history.replaceState(null, "", "/app"); addContact(add).catch((e) => toast(e.message)); }
   takeNative(); takeWorkLinks(); setTimeout(wakeOffer, 4000);
+  if (!WIN.passive) { WIN.live = true; saveResume(true); } // browsers: a refresh won't ask for the passcode until auto-lock
 }
 
 // ---------------- Raazdar Plus & Raazdar Work ----------------
@@ -3852,7 +3967,8 @@ function orgDialog() {
     return;
   }
   // admin console: full-screen dashboard on computers (and whenever it's already open)
-  if (WD.open || (wdWide() && !orgDialog.small)) { workDash(); return; }
+  if (WD.open) { workDash(); return; }
+  if (wdWide() && !orgDialog.small) { openDash(); return; }
   const ms = Object.entries(o.members || {});
   modal(`🏢 ${o.name}`, `
     <div class="org-stats"><div><b>${seatsUsed()}/${seatsTotal()}</b><span>seats used</span></div><div><b>${fmtDate(p.exp || 0)}</b><span>valid until</span></div><div><b>${ms.filter(([, m]) => m.state === "active").length}</b><span>joined</span></div></div>
@@ -3869,7 +3985,7 @@ function orgDialog() {
   $("#o-ann").onclick = () => { closeModal(); orgAnnouncements(); };
   $("#o-rules").onclick = () => orgRulesDialog();
   $("#o-link").onclick = () => teamLinksDialog();
-  $("#o-dash").onclick = () => workDash();
+  $("#o-dash").onclick = () => openDash();
   $("#o-rec").onclick = () => orgRecordDialog();
   $("#o-more").onclick = () => orgMoreMenu();
   document.querySelectorAll(".o-rm").forEach((b) => (b.onclick = () => orgMemberMenu(b.dataset.id)));
@@ -4066,7 +4182,7 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape" && WD.open 
 function orgMoreMenu() {
   menu("Organisation", "", [["👥  Invite several at once", bulkInviteDialog], ["📊  Usage report", orgReport], ["📄  Confidentiality record (DPDP)", orgRecordDialog], ["✏️  Rename organisation", () => orgNameDialog(false)], ...(isOwner() ? [["🔁  Renew or add seats", () => planDialog()]] : []), ["🗂  Who can see what", orgPrivacyNote]]);
 }
-function workDashClose() { WD.open = false; clearInterval(WD.t); const d = $("#workdash"); if (d) d.classList.add("hidden"); }
+function workDashClose() { if (SS.get("rz_dashwin")) { window.close(); return; } WD.open = false; clearInterval(WD.t); const d = $("#workdash"); if (d) d.classList.add("hidden"); }
 const wdSig = () => { const o = S.org || {}; return JSON.stringify([o.name, o.policy, Object.keys(o.members || {}).length, Object.values(o.members || {}).map((m) => m.state + (m.wipe ? 1 : 0)).join(""), (o.admins || []).length, (o.log || []).length, Object.keys(o.joinReqs || {}).length, Object.values(o.links || {}).map((l) => l.used + (l.off ? "x" : "")).join(","), (orgPass() || {}).exp]); };
 function wdRender() {
   const o = S.org, d = $("#workdash"); if (!d || !o) return workDashClose();
@@ -4971,6 +5087,8 @@ $("#composer").onsubmit = (e) => { e.preventDefault(); const t = input.value.tri
     return;
   }
   if (location.hash.startsWith("#move=") || location.hash.startsWith("#link=")) { history.replaceState(null, "", location.pathname + location.search); setTimeout(() => toast("This device already has an account. Erase it first to move another one here"), 800); }
+  { const dm = location.hash.match(/^#dash(?:=(\w+))?$/); if (dm && !NATIVE) { SS.set("rz_dashwin", "1"); SS.set("rz_dashtab", dm[1] || "overview"); history.replaceState(null, "", location.pathname + location.search); } }
+  { const v = await tryResume(); if (v) { LS.set("seen", String(Date.now())); await enterWeb(v); return; } }
   show("lock");
   if (LS.get("gpass")) { $("#unlock-pass").value = LS.get("gpass"); $("#unlock-form").requestSubmit(); } // guest: no passcode screen
 })();

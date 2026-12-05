@@ -637,3 +637,6 @@ input.secret-in.shown { -webkit-text-security: none; text-security: none; }
   .wd-grid2 { grid-template-columns: 1fr; }
   .wd-people th:nth-child(2), .wd-people td:nth-child(2), .wd-people th:nth-child(5), .wd-people td:nth-child(5) { display: none; }
 }
+/* view-only window (Raazdar is live in another window) */
+.viewbar { position: fixed; left: 50%; top: 10px; transform: translateX(-50%); z-index: 60; max-width: calc(100% - 24px); padding: 9px 16px; border-radius: 999px; background: rgba(20, 20, 22, .94); border: 1px solid var(--gold, #d8b45a); color: #eee; font-size: 13px; box-shadow: 0 6px 24px rgba(0, 0, 0, .45); cursor: pointer; text-align: center; }
+.viewbar b { color: var(--gold, #d8b45a); }

@@ -37,6 +37,7 @@ async def main():
         cx=await b.new_context(); await cx.add_init_script(CONSENT); pg=await cx.new_page(); pg.errs=[]; pg.on("pageerror",lambda e,pg=pg:pg.errs.append(str(e))); pages.append(pg)
     A,B,C,X=pages; aid=await onboard(A,"Asha"); bid=await onboard(B,"Bala"); cid=await onboard(C,"Chetan"); await onboard(X,"Auditor")
     code=pay("work-12",4).group(1)
+    await A.evaluate("S.settings.stayUnlocked=false; 0")  # keep the dashboard in this window; feature_stay_unlocked_windows covers the separate window
     r=await A.evaluate(f"redeem({json.dumps(code)})"); await A.wait_for_selector("#on"); await A.fill("#on","Sharma & Associates"); await A.click("#modal button:has-text('Save')")
     rep(await until(A,"S.org&&S.org.name==='Sharma & Associates'"),"Work activated and organisation named")
     for pg,i in [(B,bid),(C,cid)]:

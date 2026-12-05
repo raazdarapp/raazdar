@@ -43,8 +43,8 @@ async def main():
         await pg.click("#modal button:has-text('Join')"); staff.append(pg)
     await until(O,"Object.values(S.org.members).filter(m=>m.state==='active').length===2",30000)
     # ---- open the dashboard the normal way (You → Raazdar Work) on a computer
-    await O.evaluate("orgDialog()"); ok=await until(O,"!!document.querySelector('#workdash:not(.hidden)')",5000)
-    rep(ok,"On a computer, Raazdar Work opens the full-screen dashboard")
+    await O.evaluate("S.settings.stayUnlocked=false; orgDialog()"); ok=await until(O,"!!document.querySelector('#workdash:not(.hidden)')",5000)
+    rep(ok,"On a computer, Raazdar Work opens the full-screen dashboard")  # in this window when 'stay unlocked' is off; feature_stay_unlocked_windows covers the separate window
     t=await O.inner_text("#workdash"); rep("2/5" in t and "colleague seats used" in t and "No forwarding" in t,"Overview: seats, people with access, office rules")
     rep("Joined" in t and "Recent activity" in t,"Overview: recent activity from the access history")
     await O.screenshot(path="/tmp/wd-overview.png")

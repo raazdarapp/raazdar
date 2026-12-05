@@ -12,7 +12,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "62").toInt() + 100
-        versionName = "7.10.1"
+        versionName = "7.11.0"
         // Play Store build (the .aab): hides the "Buy" link, because store rules require their own billing
         buildConfigField("boolean", "STORE", (project.findProperty("storeBuild") ?: "false").toString())
     }

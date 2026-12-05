@@ -1,7 +1,7 @@
 {
   "name": "raazdar-ios",
   "private": true,
-  "version": "7.10.1",
+  "version": "7.11.0",
   "description": "Raazdar for iPhone: the web app bundled inside a native shell (Capacitor).",
   "scripts": {
     "www": "rm -rf www && mkdir -p www && cp -r ../public/. www/ && rm -f www/sw.js && cp native-ios.js www/native-ios.js && node add-shim.js",
