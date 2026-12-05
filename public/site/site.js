@@ -45,6 +45,14 @@ document.addEventListener("DOMContentLoaded", function () {
     else if (/Linux/.test(ua)) set("Download for Linux", "/download#desktop");
   }
 
+  // Download page: the desktop button downloads the right file for this computer
+  var dk = document.querySelector("[data-desk]");
+  if (dk) {
+    var u2 = navigator.userAgent, l2 = dk.firstChild, put = function (t, h) { if (l2 && l2.nodeType === 3) l2.nodeValue = t + " "; dk.setAttribute("href", h); };
+    if (/Mac/.test(u2) && !(navigator.maxTouchPoints > 1)) put("Download for Mac", "/dl/mac");
+    else if (/Linux/.test(u2) && !/Android/.test(u2)) put("Download for Linux", "/dl/linux");
+  }
+
   // "Open app" buttons: straight to the app once consent was given on this device
   document.querySelectorAll("[data-open]").forEach(function (a) { if (consent()) a.setAttribute("href", "/app"); });
 

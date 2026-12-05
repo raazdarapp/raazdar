@@ -150,6 +150,7 @@ section.s.alt { background: linear-gradient(180deg, var(--bg2), var(--bg)); bord
 .final h2 { font-size: clamp(36px, 5vw, 64px); letter-spacing: -1.6px; margin: 0 0 16px; line-height: 1.05; }
 .final p { color: var(--muted); font-size: 19px; margin: 0 0 30px; }
 .final .cta-row { justify-content: center; }
+.phead .cta-row { justify-content: center; margin-top: 28px; }
 .final img { width: 84px; height: 84px; border-radius: 22px; margin: 0 auto 26px; box-shadow: 0 20px 60px rgba(214, 179, 106, .2); }
 
 /* page header (inner pages) */
@@ -336,3 +337,4 @@ html[lang="hi"] .hero h1, html[lang="hi"] .s-head h2, html[lang="hi"] .final h2,
 /* secret boxes drawn as dots without being password fields (so browsers never offer to save them) */
 input.secret-in { -webkit-text-security: disc; text-security: disc; font-family: ui-monospace, Menlo, Consolas, monospace; letter-spacing: .08em; }
 input.secret-in.shown { -webkit-text-security: none; text-security: none; }
+.dl-other { margin-top: 14px; line-height: 1.7; }

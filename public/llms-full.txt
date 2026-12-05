@@ -1002,11 +1002,13 @@ Installed a test version before 27 Nov 2026? Uninstall it once (after saving a b
 ## Windows, Mac & Linux 
 The desktop app blocks screenshots of its window and only ever opens Raazdar. Or simply use it in any modern browser. 
  
-- Open the latest desktop release and download the file for your computer: Setup .exe (Windows), .dmg (Mac), .AppImage or .deb (Linux). 
+- Tap Download below. It picks the right file for your computer; other systems are listed under it. 
 - Windows: if SmartScreen warns, choose More info → Run anyway . Mac: the first time, right-click the app and choose Open . 
- Desktop downloads 
+ Download for Windows 
  Use in browser 
 
+Other systems: Windows · Windows (no install) · Mac · Linux .AppImage · Ubuntu/Debian .deb · all releases & checksums 
+ 
 The desktop apps aren't code-signed by Microsoft or Apple yet, which is why your computer warns. Check your file against the release's SHA256SUMS.txt. 
 
 ## Already have Raazdar? Add a computer 

@@ -379,6 +379,32 @@ function readCode(code) {
 // Security log (CERT-In directions, 2022): admin activity only, kept 180 days, never anything about users.
 // The daily system job (deploy/security-logs.sh) adds server logins and blocked network attacks beside it.
 const SECLOG_DIR = path.join(STATE_DIR, "security"), SECLOG_DAYS = 180;
+// ---------- direct downloads: /dl/windows, /dl/mac, … → the newest matching file on GitHub releases ----------
+// The website links here so a click downloads the file straight away instead of opening the GitHub page.
+// The release list is fetched from GitHub's public API (no user data is sent) and cached for 15 minutes.
+const GH_REPO = process.env.GH_REPO || "raazdarapp/raazdar";
+const DL_KINDS = {
+  windows: (n) => /\.exe$/i.test(n) && !/portable/i.test(n), portable: (n) => /portable.*\.exe$/i.test(n),
+  mac: (n) => /\.dmg$/i.test(n), linux: (n) => /\.AppImage$/.test(n), deb: (n) => /\.deb$/i.test(n),
+};
+let dlCache = { at: 0, rels: null };
+async function dlReleases() {
+  if (dlCache.rels && Date.now() - dlCache.at < 15 * 60e3) return dlCache.rels;
+  const r = await fetch(`https://api.github.com/repos/${GH_REPO}/releases?per_page=40`, { headers: { Accept: "application/vnd.github+json", "User-Agent": "raazdar-server" }, signal: AbortSignal.timeout(6000) });
+  if (!r.ok) throw new Error("github " + r.status);
+  const rels = (await r.json()).filter((x) => !x.draft && !x.prerelease).map((x) => ({ tag: String(x.tag_name || ""), at: Date.parse(x.published_at || x.created_at) || 0, assets: (x.assets || []).map((a) => ({ name: String(a.name || ""), url: String(a.browser_download_url || "") })) }));
+  dlCache = { at: Date.now(), rels }; return rels;
+}
+async function dlRedirect(res, kind) {
+  const go = (to) => { res.writeHead(302, { Location: to, "Cache-Control": "no-store" }); res.end(); };
+  if (kind === "android") return go(`https://github.com/${GH_REPO}/releases/latest/download/Raazdar.apk`);
+  const want = DL_KINDS[kind]; if (!want) { res.writeHead(404); return res.end(); }
+  try {
+    const rels = (await dlReleases()).filter((x) => x.tag.startsWith("desktop-")).sort((a, b) => b.at - a.at);
+    for (const rl of rels) { const a = rl.assets.find((x) => want(x.name)); if (a && a.url.startsWith(`https://github.com/${GH_REPO}/releases/download/`)) return go(a.url); }
+  } catch {}
+  go(`https://github.com/${GH_REPO}/releases?q=desktop`); // GitHub unreachable: show the release page instead
+}
 function secLog(line) {
   try {
     fs.mkdirSync(SECLOG_DIR, { recursive: true, mode: 0o700 });
@@ -1049,6 +1075,7 @@ const server = http.createServer(async (req, res) => {
       const okMem = !memTight();
       return sendJson(res, okMem ? 200 : 503, { ok: okMem });
     }
+    if (req.method === "GET" && url.pathname.startsWith("/dl/")) return dlRedirect(res, url.pathname.slice(4)); // direct app downloads
     if (req.method === "GET" && url.pathname === "/api/vapid") return sendJson(res, 200, { key: vapid.pub });
     if (req.method === "GET" && url.pathname === "/api/pass-key") { // public key that signs Plus/Work passes: lets anyone check a Work confidentiality record
       await plansReady; return sendJson(res, 200, { key: { kty: "EC", crv: plans.jwk.crv, x: plans.jwk.x, y: plans.jwk.y } });
