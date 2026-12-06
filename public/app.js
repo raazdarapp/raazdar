@@ -18,7 +18,7 @@
 // although Tor already encrypts and authenticates .onion connections. There we use our bundled,
 // audited implementation (pq.js), which is byte-for-byte compatible with the browser's own.
 const IS_ONION = /\.onion$/i.test(location.hostname);
-const APP_VER = "Raazdar 7.13.0"; // the one place the version lives (server, update script and error screen read it); bump sw.js cache too
+const APP_VER = "Raazdar 7.13.1"; // the one place the version lives (server, update script and error screen read it); bump sw.js cache too
 const BUILTIN_CRYPTO = !crypto.subtle && IS_ONION && !!(self.PQ && self.PQ.subtle);
 const subtle = crypto.subtle || (BUILTIN_CRYPTO ? self.PQ.subtle : undefined);
 const $ = (s) => document.querySelector(s);
@@ -1454,13 +1454,13 @@ function renderSecurity() {
     <div class="card">
       ${rowItem("siren", "Panic settings", "Duress passcode, auto-erase, wipe gestures", 'data-act="panic"')}
       ${rowItem("ghost", "Stealth", "Decoy account, cover traffic", 'data-act="stealth"')}
-      ${TOR_OK() ? rowItem("shield", "Hide my IP (Tor)", TOR_ON() ? "On · calls turn it off just for the call" : "Off · the server can see your IP", 'data-act="tor"') : ""}
+      ${TOR_OK() ? rowItem("shield", "Hide my IP (Tor)", TOR_ON() ? "On · calls turn it off just for the call" : "Off · the server can see your IP", 'data-act="tor"') : IOS_TOR_OK() ? rowItem("shield", "Hide my IP (Tor)", "Use Raazdar through Onion Browser on this iPhone", 'data-act="iostor"') : ""}
       ${rowItem("shield", "Security details", "", 'data-act="secinfo"')}
       ${rowItem("lock", "Lock now", "", 'data-act="lock"')}
     </div>
     <div class="card">${rowItem("fire", "Erase everything", "Instantly destroys this account and all chats", 'data-act="wipe"', "danger")}</div>`;
 }
-const ACTIONS = { family: () => familyDialog(), unlock: () => unlockDialog(), legacy: () => legacyDialog(), backup: () => backupDialog(), pass: () => passDialog(), myid: () => myIdDialog(), starred: () => starredDialog(), notif: () => enableNotifs(), mesh: () => meshDialog(), tor: () => torDialog(), signout: () => signOutDialog(), a2hs: () => a2hsDialog(), devices: () => devicesDialog(),
+const ACTIONS = { family: () => familyDialog(), unlock: () => unlockDialog(), legacy: () => legacyDialog(), backup: () => backupDialog(), pass: () => passDialog(), myid: () => myIdDialog(), starred: () => starredDialog(), notif: () => enableNotifs(), mesh: () => meshDialog(), tor: () => torDialog(), iostor: () => iosTorDialog(), signout: () => signOutDialog(), a2hs: () => a2hsDialog(), devices: () => devicesDialog(),
   secinfo: () => securityDialog(), privacy: () => privacyDialog(), move: () => moveDialog(), invite: () => inviteDialog(), waimport: () => waHowDialog(), panic: () => panicSettings(), stealth: () => stealthDialog(), lock: () => lockNow(), wipe: () => wipeDialog(),
   broadcast: () => broadcastDialog(), check: () => checkTextDialog(), guestlink: () => guestLinkDialog(), storage: () => storageDialog(), help: () => helpDialog(),
   plus: () => planDialog(), org: () => { const inv = Object.keys(S.orgInvites || {}); if (!S.org && inv.length) return orgInviteDialog(inv[0]); orgDialog(); }, theme: () => themeDialog() };
@@ -2498,6 +2498,25 @@ function TOR_ON() { const t = torInfo(); return !!(t && t.on); }
 function IP_HIDDEN() { return IS_ONION || TOR_ON(); }
 const CALL_OFF_MSG = () => IP_HIDDEN() ? "Calls are off while your IP is hidden: a call would reveal it. Turn off \"Hide my IP\" to call" : "Calls aren't supported in this browser";
 const TOR_TXT = { OFF: "Off", STARTING: "Connecting to Tor…", ON: "On ✓ your IP is hidden", ERROR: "Couldn't start on this phone" };
+// ---------------- Hide my IP on iPhone ----------------
+// iPhone doesn't let a website run Tor, and the iPhone app isn't out yet. What works today: Onion Browser (free,
+// the Tor Project's recommended iPhone browser) opening Raazdar's own Tor address. This links it as a second
+// device in one tap: messages there go through Tor and the server never sees your IP; calls stay in Safari.
+const IOS_TOR_OK = () => IS_IOS && !NATIVE && !IS_ONION;
+const OB_STORE = "https://apps.apple.com/app/onion-browser/id519296448";
+let onionAddr = null;
+const getOnion = async () => { if (onionAddr) return onionAddr; try { const c = await (await fetch(BASE() + "/site/config.json", { cache: "no-store" })).json(); if (/^[a-z2-7]{56}\.onion$/.test(c.ONION || "")) onionAddr = c.ONION; } catch {} return onionAddr; };
+function iosTorDialog() {
+  modal("Hide my IP on iPhone", `
+    <p class="small">iPhone doesn't allow websites to use Tor, so Raazdar uses <b>Onion Browser</b>, the free iPhone browser recommended by the Tor Project. It opens Raazdar's own Tor address, so our server (and anyone watching your Wi-Fi or mobile network) never sees your IP address or location.</p>
+    <ol class="small plist"><li>Install <b>Onion Browser</b> from the App Store and open it once, so it connects to Tor.</li><li>Come back here and tap <b>Link Onion Browser</b>. It opens there by itself.</li><li>Enter your passcode in Onion Browser. Your chats are copied once, then both stay in step.</li></ol>
+    <p class="muted small">Use Onion Browser for messages you want hidden. Calls can't go through Tor, so keep making calls here in Safari (they still go through our relay, so the other person never sees your IP). You can remove it any time in You → Linked devices.</p>
+    <p id="iot-err" class="err"></p>`,
+    [["Link Onion Browser", async () => {
+      const on = await getOnion(); if (!on) return err("#iot-err", "Couldn't reach the server. Try again");
+      return linkDevice({ onion: on });
+    }, "primary"], ["Get Onion Browser", () => { openExternal(OB_STORE); return true; }], ["Close", () => {}]]);
+}
 function torDialog() {
   const t = torInfo() || {};
   const st = t.on ? (t.status === "OFF" ? "STARTING" : t.status) : (t.status === "ERROR" ? "ERROR" : "OFF");
@@ -3474,11 +3493,12 @@ function devicesDialog() {
       : [["Link a new device", () => linkDevice(), "primary"], ["Close", () => {}]]);
   for (const b of document.querySelectorAll("[data-unlink]")) b.onclick = () => unlinkDevice(b.dataset.unlink);
 }
-async function linkDevice() {
+async function linkDevice(opt = {}) {
+  const errBox = opt.onion ? "#iot-err" : "#dv-err";
   try {
     if (!ready) throw new Error("Connect to the internet first");
-    const name = (($("#dv-name") || {}).value || "").trim().slice(0, 30) || "Computer";
-    err("#dv-err", "Preparing…"); await flush();
+    const name = opt.onion ? "Onion Browser (iPhone)" : (($("#dv-name") || {}).value || "").trim().slice(0, 30) || "Computer";
+    err(errBox, "Preparing…"); await flush();
     const d = Array.from(rand(6), (x) => "abcdefghijklmnopqrstuvwxyz0123456789"[x % 36]).join("");
     const dl = await signDevList([...((S.dl && S.dl.devs) || []), d]);
     const r = await sendDevs(dl); if (!r.ok) throw new Error("Couldn't reach the server");
@@ -3491,6 +3511,17 @@ async function linkDevice() {
     const up = await fetch(BASE() + "/api/move", { method: "POST", headers: { "Content-Type": "application/json", "X-Upload-Token": await uploadToken("move") }, body: JSON.stringify({ blob }) });
     const j = await up.json().catch(() => ({})); if (!up.ok || !j.token) throw new Error("Couldn't reach the server");
     const link = BASE() + "/app#link=" + j.token + "." + toB64u(k);
+    if (opt.onion) { // straight into Onion Browser, at Raazdar's Tor address (onionbrowser:// opens http:// there)
+      const ob = `onionbrowser://${opt.onion}/app#link=${j.token}.${toB64u(k)}`; linkDevice.last = ob;
+      err(errBox, "");
+      $("#modal-body").insertAdjacentHTML("beforeend", `<p class="small mt">If Onion Browser didn't open, make sure it's installed and has connected to Tor, then tap <b>Open in Onion Browser</b>. The link works once and expires in 10 minutes.</p>`);
+      const a = $("#modal-actions"); a.innerHTML = "";
+      for (const [l, fn, cls] of [["Open in Onion Browser", () => { location.href = ob; }, "primary"], ["Get Onion Browser", () => openExternal(OB_STORE), ""], ["Done", () => closeModal(), ""]]) {
+        const b = document.createElement("button"); b.className = "btn " + (cls || "ghost"); b.textContent = l; b.onclick = fn; a.appendChild(b);
+      }
+      location.href = ob;
+      return true;
+    }
     err("#dv-err", "");
     $("#dv-out").innerHTML = `<div class="qr">${self.QR ? QR(link, "#141210") : ""}</div><textarea class="keybox" id="dv-link" rows="3" readonly></textarea>
       <p class="small">On the other device, scan this QR code or open the link (or open <b>raazdar.app/app</b> → <b>Restore from encrypted backup</b> and paste it), then enter <b>your passcode</b>. The link works once and expires in 10 minutes.</p>`;
@@ -3500,7 +3531,7 @@ async function linkDevice() {
       const b = document.createElement("button"); b.className = "btn " + (cls || "ghost"); b.textContent = l; b.onclick = fn; a.appendChild(b);
     }
     return true;
-  } catch (e) { return err("#dv-err", e.message || "Something went wrong"); }
+  } catch (e) { return err(errBox, e.message || "Something went wrong"); }
 }
 function announceDevices() { // tell contacts' apps to fetch my new device list now (old apps simply ignore it)
   for (const c of Object.values({ ...(S.hidden || {}), ...S.contacts })) post(c, { k: "heal", devs: 1, mid: rid() }).catch(() => {});

@@ -341,7 +341,7 @@ Use the same ID on a computer or tablet too, up to 4 more devices. Each device h
 Move to a new phone with a one-time QR link (works once, expires in 10 minutes), or restore an encrypted backup with your passcode. 
 
 ## Hide my IP (Tor) 
-One switch in the Android app sends everything through Tor. On iPhone or a computer, open our .onion address in Onion Browser or Tor Browser. 
+One switch in the Android app sends everything through Tor. On iPhone, You → Security → Hide my IP links Onion Browser in one tap. On a computer, open our .onion address in Tor Browser. 
 
 ## Locked vault 
 Everything on your device is encrypted with your passcode. Ten wrong tries and it erases itself. 
@@ -1083,7 +1083,8 @@ Imported chats are read on your phone and stay there. Nothing is uploaded or sen
 Hide your IP address from everyone, including us. Use Tor Browser on a computer or Onion Browser on iPhone, and open: 
  
  {{ONION}} 
-Accounts on the Tor address and the normal address are separate. 
+ Already use Raazdar on your iPhone? Open You → Security → Hide my IP (Tor) and tap Link Onion Browser : your account opens there in one step, as a linked device. 
+An account opened directly at the Tor address is separate from the normal address. 
 
 ## Verify your Android download 
 
@@ -1121,7 +1122,8 @@ If Remote erase is on, Raazdar also sends your contacts' Raazdar apps an encrypt
 No. Your messages are already end-to-end encrypted, and calls already hide your IP address from the other person. A VPN only moves the question of who sees your IP address to the VPN company, and VPN companies serving India must keep users' names and IP addresses for five years under CERT-In's 2022 directions. If you need to hide your IP address, turn on You → Security → Hide my IP (Tor) in the Android app, or use our Tor (.onion) address in a browser: Tor hides your IP address from everyone, including us, and keeps no records. Do I have to type my passcode every time I refresh the page? 
 No. In a browser, Raazdar stays unlocked across a refresh (or an update) until your auto-lock time has passed. Closing the tab, pressing Lock, auto-lock, sign-out and panic always ask for the passcode again. Change the time or switch this off in You → Unlock & auto-lock . Can I use Raazdar on my computer as well as my phone? 
 Yes. On your phone open You → Linked devices → Link a new device , then scan the QR code with the computer's camera or open the one-time link there (or choose “Restore from encrypted backup” and paste it) and enter your passcode. You can link up to 4 devices. Each device gets its own keys and every message is sealed separately for each one, end to end. Your ID and safety number stay the same. Remove a device from the same screen at any time, and it erases itself. What does “Hide my IP” do? 
-It runs Tor inside the Android app and sends all of Raazdar's traffic through it, so our server and anyone watching your Wi-Fi can't see your IP address or location. It is safe by design: until Tor has connected, the app sends nothing at all, so nothing slips out directly. Messages get a second or two slower. Calls can't travel through Tor, so when you start a call the app asks to switch Hide my IP off for that call only and turns it back on when the call ends. Even then, the other person never sees your IP address: every call goes through our relay. Is it safe to use Raazdar on public Wi-Fi? 
+It runs Tor inside the Android app and sends all of Raazdar's traffic through it, so our server and anyone watching your Wi-Fi can't see your IP address or location. It is safe by design: until Tor has connected, the app sends nothing at all, so nothing slips out directly. Messages get a second or two slower. Calls can't travel through Tor, so when you start a call the app asks to switch Hide my IP off for that call only and turns it back on when the call ends. Even then, the other person never sees your IP address: every call goes through our relay. 
+ On iPhone: open You → Security → Hide my IP (Tor) . One tap links Onion Browser (free, the Tor Project's recommended iPhone browser) as a second device at our Tor address; use it for messages and keep calls in Safari. Is it safe to use Raazdar on public Wi-Fi? 
 Yes, for what you say. On café, airport or hotel Wi-Fi, the network owner can only see that you connect to raazdar.app, not your messages, contacts or calls. Even someone controlling the network can't read or change messages: we test exactly this attack, and your safety number would expose any interference. 
 Still, on public Wi-Fi: install Raazdar from our site or app store only (never from a link someone sends), ignore pop-ups asking you to install a "certificate" or "update", and use the Tor address if you don't want the network to know you use Raazdar. Does Raazdar work without internet? 
 Partly. In the Android app, Raazdar can pass your already-encrypted messages phone to phone over Bluetooth when there is no internet (menu → Offline Bluetooth). Phones in between can carry messages for others but can't read them. It works over short distances (roughly the same room or building), for text messages, not calls or large files. On iPhone and computers you need an internet connection. Who can see that I use Raazdar? 
