@@ -5,7 +5,7 @@ import asyncio, json
 from playwright.async_api import async_playwright
 L="http://localhost:3999"; P="river lamp mango seven"
 CONSENT="if(location.pathname==='/signin'){location.replace('/app?c=2026-11.'+Date.now()+location.hash)}"
-WS="""(()=>{window.__q=[]; const o=WebSocket.prototype.send; WebSocket.prototype.send=function(d){try{const m=JSON.parse(d); if(m&&typeof m.env==='string'){const e=JSON.parse(m.env); if(e.q) window.__q.push(atob(e.q).length);}}catch(e){} return o.call(this,d)}})();"""
+WS="""window.__q=[]; addEventListener('DOMContentLoaded',()=>{ const t=setInterval(()=>{ if(typeof seal==='function'&&!window.__hooked){ window.__hooked=1; const o=seal; seal=async(...a)=>{ const r=await o(...a); try{ window.__q.push(atob(JSON.parse(r).q).length); }catch(e){} return r; }; clearInterval(t);} },20); });"""
 R=[]
 def rep(ok,t,ev=""): R.append(bool(ok)); print(("PASS" if ok else "FAIL"),t,ev)
 async def until(pg,expr,t=20000):
@@ -58,15 +58,47 @@ async def main():
     # downgrade attempt: the server strips the 1024 key from A's prekey → B refuses rather than silently weakening
     await B.evaluate(f"(id=>{{S.contacts[id].spkAt=0; window.__f=window.fetch; window.fetch=(u,o)=>window.__f(u,o).then(async r=>{{ if(String(u).includes('/api/keys/')){{const j=await r.clone().json(); if(j.spk){{delete j.spk.kem2; delete j.spk.sig2;}} return new Response(JSON.stringify(j),{{status:200}});}} return r; }});}})('{A.id}')")
     e=await B.evaluate(f"refreshKeys(S.contacts['{A.id}'],true).then(()=>'ok',e=>e.message)")
-    rep("went missing" in e,"A server that strips the ML-KEM-1024 key is caught (no silent downgrade)",e)
+    rep("went missing" in e or "tampering" in e,"A server that strips the ML-KEM-1024 key is caught (no silent downgrade)",e)
     await B.evaluate("window.fetch=window.__f; 0")
+    # ---- ML-DSA-87 identity signatures (7.13)
+    rep(await A.evaluate("!!S.me.dsa && atob(S.me.dsa).length===2592 && !!S.spks.at(-1).sig3"),"Account has an ML-DSA-87 identity key; its prekey is co-signed with it")
+    srv=await B.evaluate(f"fetch('/api/keys/{A.id}').then(r=>r.json()).then(j=>[!!j.dsa, !!(j.spk&&j.spk.sig3)])")
+    rep(srv==[True,True],"Server stores and returns the ML-DSA key and co-signature")
+    rep(await B.evaluate(f"fetch('/api/keys/{A.id}').then(r=>r.json()).then(j=>S.contacts['{A.id}'].dsa===j.dsa)"),"The contact's ML-DSA key is pinned")
+    # a brand-new conversation: its first message carries an ML-DSA-87 signature, and a forged one is rejected
+    E=await person(await ctx(b),"Esha")
+    sess=await E.evaluate(f"(async()=>{{ for(let i=0;i<5;i++){{ try{{ await addContact('{A.id}'); break; }}catch(e){{ await sleep(1500); }} }} await sendTextTo('{A.id}','hello from E'); const x=Object.values(S.sessions['{A.id}'].s)[0]; return x&&x.init?!!x.init.ds:'noinit'; }})()")
+    await until(A,f"!!S.contacts['{E.id}']",30000)
+    rep(sess is True,"A new conversation starts with an ML-DSA-87 signature",str(sess))
+    rep(await A.evaluate(f"!!S.contacts['{E.id}'] && msgs('{E.id}').length>0"),"…which the other phone checks and accepts")
+    # a server swapping in another ML-DSA key (or a forged prekey co-signature) is refused
+    await B.evaluate(f"(id=>{{S.contacts[id].spkAt=0; window.__f=window.fetch; window.fetch=(u,o)=>window.__f(u,o).then(async r=>{{ if(String(u).includes('/api/keys/')){{const j=await r.clone().json(); const x=atob(j.spk.sig3).split(''); x[100]=String.fromCharCode(x[100].charCodeAt(0)^1); j.spk.sig3=btoa(x.join('')); return new Response(JSON.stringify(j),{{status:200}});}} return r; }});}})('{A.id}')")
+    e=await B.evaluate(f"refreshKeys(S.contacts['{A.id}'],true).then(()=>'ok',e=>e.message)")
+    rep("tampering" in e,"A prekey with a forged ML-DSA co-signature is refused",e)
+    await B.evaluate(f"(id=>{{window.fetch=(u,o)=>window.__f(u,o).then(async r=>{{ if(String(u).includes('/api/keys/')){{const j=await r.clone().json(); delete j.dsa; delete j.dsig; return new Response(JSON.stringify(j),{{status:200}});}} return r; }});}})('{A.id}')")
+    e=await B.evaluate(f"refreshKeys(S.contacts['{A.id}'],true).then(()=>'ok',e=>e.message)")
+    rep("post-quantum identity key" in e,"A server that hides the ML-DSA key is caught (pinned)",e)
+    await B.evaluate("window.fetch=window.__f; 0")
+    # ---- post-quantum channel to the server
+    rep(await A.evaluate("!!(inbox.tun && drop.tun)") and await B.evaluate("!!(inbox.tun && drop.tun)"),"Both connections to the server run inside an ML-KEM-1024 channel")
+    # ---- notification wake-ups: the inner AES-256 layer the service worker opens
+    X=await (await b.new_context(bypass_csp=True)).new_page(); await X.goto(L+"/app"); await X.wait_for_timeout(500)
+    r=await X.evaluate("""(async()=>{ const k=crypto.getRandomValues(new Uint8Array(32)); await new Promise((res)=>{ const q=indexedDB.open('gc',1); q.onupgradeneeded=()=>q.result.createObjectStore('kv'); q.onsuccess=()=>{ const t=q.result.transaction('kv','readwrite'); t.objectStore('kv').put(k,'pushk'); t.oncomplete=()=>{q.result.close();res();}; }; });
+      const key=await crypto.subtle.importKey('raw',k,'AES-GCM',false,['encrypt']), iv=crypto.getRandomValues(new Uint8Array(12));
+      const ct=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:new TextEncoder().encode('rz-push1')},key,new TextEncoder().encode('{"k":"call"}'.padEnd(16))));
+      const x=btoa(String.fromCharCode(...iv,...ct)); const src=await (await fetch('/sw.js')).text(); const shown=[];
+      const fake={addEventListener:(t,f)=>{fake['on'+t]=f},registration:{showNotification:(t)=>{shown.push(t);return Promise.resolve()}},clients:{claim(){}},skipWaiting(){}};
+      new Function('self','caches','fetch',src)(fake,{},()=>{});
+      const ps=[]; fake.onpush({data:{json:()=>({x})},waitUntil:(p)=>ps.push(p)}); await Promise.all(ps);
+      const ps2=[]; fake.onpush({data:{json:()=>({x:x.slice(0,-4)+'AAAA'})},waitUntil:(p)=>ps2.push(p)}); await Promise.all(ps2); return shown; })()""")
+    rep(r==["Incoming Raazdar call","New activity"],"Wake-up notices: the inner AES-256 layer opens on the phone; an altered one shows nothing specific",str(r))
     # ---- legacy letters: hybrid P-384 + ML-KEM-1024 to the heir's identity key
     blob=await A.evaluate(f"legacySeal('{B.id}',{{from:S.me.id,name:'Asha',text:'for you',at:Date.now(),to:'{B.id}',signPub:S.me.signPub,sig:''}})")
     j=json.loads(__import__("base64").b64decode(blob)); rep(len(__import__("base64").b64decode(j.get("q","")))==1568,"Legacy letters are sealed with the heir's ML-KEM-1024 identity key too (not only P-384)")
     t=await B.evaluate(f"legacyOpen({json.dumps(blob)}).then(p=>p.text,e=>'ERR '+e.message)"); rep(t=="for you","…and the heir can open them",t)
     # ---- older app (no pq2.js): still talks to updated phones with ML-KEM-768 + PBKDF2
     oc=await ctx(b,old=True); C=await person(oc,"Chetan")
-    rep(await C.evaluate("!A2_OK() && !K1024() && !S.spks.at(-1).kem2"),"Older app: no new code loaded")
+    rep(await C.evaluate("!A2_OK() && !K1024() && !S.spks.at(-1).kem2 && !inbox.tun"),"Older app: no new code loaded (and its connection works without the new channel)")
     sl=json.loads(await C.evaluate(SLOTS)); rep(sl[0].get("iter")==600000,"Older app's vault is PBKDF2",str(sl))
     await friends(A,C)
     rep(await say(C,A,"from old app") and await say(A,C,"to old app"),"Updated ⇄ older app: messages both ways")
@@ -94,7 +126,7 @@ async def main():
     await D.wait_for_timeout(3000); ok=ok and await until(D,"!!S",20000)
     sl=json.loads(await D.evaluate(SLOTS)) if ok else None
     rep(ok and sl[0]==sl[1]=={"m":47104,"t":1},"An old PBKDF2 backup restores and is re-locked with Argon2id",str(sl))
-    for pg,n in [(A,"A"),(B,"B"),(C,"C"),(D,"D")]: rep(not pg.errs,f"No page errors ({n})","; ".join(pg.errs)[:300])
+    for pg,n in [(A,"A"),(B,"B"),(C,"C"),(D,"D"),(E,"E")]: rep(not pg.errs,f"No page errors ({n})","; ".join(pg.errs)[:300])
     await b.close()
   print(f"\n{sum(R)}/{len(R)} passed")
 asyncio.run(main())

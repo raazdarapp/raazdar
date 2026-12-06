@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ["public/**", "!public/ota/**", "ios/native-ios.js", "tools/ota-sign.py", ".github/workflows/ota.yml"]
+    paths: ["public/**", "!public/ota/**", "ios/native-ios.js", "tools/ota-sign.py", "tools/ota-sign-pq.mjs", ".github/workflows/ota.yml"]
 
 permissions:
   contents: write
@@ -34,6 +34,23 @@ jobs:
           printf '%s\n' "$K" > "$RUNNER_TEMP/ota.pem"
           python3 tools/ota-sign.py "$RUNNER_TEMP/ota.pem"
           rm -f "$RUNNER_TEMP/ota.pem" /tmp/ota.pub /tmp/ota.sig
+      - name: Post-quantum co-signature (ML-DSA-87)
+        if: steps.key.outputs.ok == 'true'
+        env:
+          K: ${{ secrets.OTA_SIGNING_KEY }}
+          OTA_MLDSA_SEED: ${{ secrets.OTA_MLDSA_SEED }}
+        run: |
+          if [ -z "$OTA_MLDSA_SEED" ]; then echo "::notice::OTA_MLDSA_SEED isn't set yet, so updates carry only the classic signature."; exit 0; fi
+          T="$RUNNER_TEMP/pq" && mkdir -p "$T" && (cd "$T" && npm init -y >/dev/null && npm i --no-audit --no-fund @noble/post-quantum@0.7.1 >/dev/null)
+          cp tools/ota-sign-pq.mjs "$T/sign.mjs"
+          OUT=$(node "$T/sign.mjs"); echo "$OUT"
+          if echo "$OUT" | grep -q PINNED; then # app.js now carries the key, so sign the files again with it included
+            umask 077; printf '%s\n' "$K" > "$RUNNER_TEMP/ota.pem"; python3 tools/ota-sign.py "$RUNNER_TEMP/ota.pem"; rm -f "$RUNNER_TEMP/ota.pem" /tmp/ota.pub /tmp/ota.sig
+            node "$T/sign.mjs"; git add public/app.js
+            mkdir -p "$RUNNER_TEMP/z2" && ln -s "$GITHUB_WORKSPACE" "$RUNNER_TEMP/z2/ghostchat"
+            (cd "$RUNNER_TEMP/z2" && zip -q "$GITHUB_WORKSPACE/ghostchat.zip" ghostchat/public/app.js)
+          fi
+          rm -rf "$T"
       - name: Add it to the server package and publish
         if: steps.key.outputs.ok == 'true'
         run: |

@@ -474,7 +474,7 @@ Plain answers to "what if…", including the cases where no app can help.
 
  You're forced to unlock the app Partly A duress passcode silently erases everything, and a decoy account can show an empty app. Whether that helps depends on the situation. 
 
- A powerful future quantum computer (or new maths found by AI) and traffic recorded today Yes, for messages and calls Every key exchange, every message envelope and a regularly refreshed ratchet use ML-KEM-1024 (NIST FIPS 203, the level the NSA requires) together with P-384, and every call frame is encrypted again with a key sent that way. Calls with an older app version use standard encryption, and the call screen won't say “Post-quantum”. Identity signatures are not yet post-quantum; they matter only at the moment of a conversation, not for recorded traffic. More 
+ A powerful future quantum computer (or new maths found by AI) and traffic recorded today Yes, for messages and calls Every key exchange, every message envelope and a regularly refreshed ratchet use ML-KEM-1024 (NIST FIPS 203, the level the NSA requires) together with P-384, and every call frame is encrypted again with a key sent that way. Identities are also signed with ML-DSA-87. Calls with an older app version use standard encryption, and the call screen won't say “Post-quantum”. More 
 
  Your payment for Plus is linked to your ID Yes Plus codes are signed blind: our server never sees the code it signs, so it can't connect a payment to the ID that redeems it. How 
 
@@ -503,17 +503,21 @@ Plain answers to "what if…", including the cases where no app can help.
 
  Move and link-device transfers 256-bit random key, AES-256-GCM Yes 
 
- Connection to our server TLS 1.3 with X25519MLKEM768 Hybrid post-quantum; browsers offer 768, not 1024 
+ The app's connection to our server TLS 1.3 (X25519MLKEM768) and, inside it, a channel set up with a fresh ML-KEM-1024 key per connection, AES-256-GCM Yes 
 
- Proving an ID is genuine ECDSA P-384 signatures Not yet: ML-DSA-87 planned. Not attackable from recordings 
+ Proving an ID is genuine ECDSA P-384 + ML-DSA-87 on prekeys, device lists and the start of every conversation; pinned once seen Yes 
 
- App update signatures ECDSA P-256 Not yet: ML-DSA planned with the next app-store builds 
+ App updates ECDSA P-256 + ML-DSA-87 co-signature, checked by the installed app before anything is installed Yes, once the update key is set up 
 
- Plus and Work passes ECDSA P-384 (server), blind codes on P-384 Classic; protects billing only, never your messages 
+ Plus and Work passes ECDSA P-384 + HMAC-SHA-384 server key; blind Plus codes capped at the number paid for Yes 
 
- Notification wake-ups Web Push standard (P-256, AES-128-GCM) Carries only “call” or “message”, never content or names 
+ Notification wake-ups (browsers) Web Push standard (P-256, AES-128-GCM) with an AES-256-GCM layer inside Yes 
 
-CNSA 2.0 lists ML-KEM-1024, ML-DSA-87, AES-256 and SHA-384/512. Where we say “not yet”, the reason and the plan are given. Updated 6 December 2026, version 7.12. 
+ Other web requests (looking up a contact's keys, uploads, payments) TLS 1.3 with X25519MLKEM768 Hybrid post-quantum at the 768 level, the most browsers support 
+
+ Work seat certificates; Android wake-up line Your firm's P-384 key; HTTPS (768) Classic or 768-level; they carry no messages or content 
+
+CNSA 2.0 lists ML-KEM-1024, ML-DSA-87, AES-256 and SHA-384/512. Every key is used in hybrid with a classic one, so a flaw in either alone breaks nothing. CNSA 2.0 also requires government validation of products for classified use, which no consumer app has; this table is about the algorithms. The app packages themselves are signed by Google and Apple's systems with their own keys. Updated 6 December 2026, version 7.13. 
 
 ## How we test it 
 
@@ -595,7 +599,7 @@ Nothing you use has been shown to be broken. But the direction is clear: encrypt
 
  Legacy letters (opened months later) Yes Sealed to the heir's long-term ML-KEM-1024 key as well as P-384. 
 
- Proving an ID is genuine (signatures) Not yet ( full list ) Classic P-384, as in iMessage PQ3 and Signal: a signature can't be attacked later from a recording. ML-DSA signatures are planned. 
+ Proving an ID is genuine (signatures) Yes, new in 7.13 P-384 plus ML-DSA-87 (NIST FIPS 204) on every prekey, device list and conversation start. Full list 
 
  Compared 
 
@@ -649,7 +653,7 @@ No. As of December 2026 no one has publicly shown RSA-2048 or the elliptic-curve
 On 30 November 2026 Anthropic published research, found with unreleased Claude models, describing a quantum algorithm that attacks the maths behind ML-KEM and ML-DSA faster than before, but only at key sizes far larger than anyone uses. It needs a large quantum computer that doesn't exist, and outside cryptographers called its cost “galactic” for real key sizes. Anthropic still calls ML-KEM one of the strongest public-key algorithms available. What it shows is that AI can now find new attacks on encryption maths, which is why the advice is to move fast and to combine two kinds of lock. Raazdar uses ML-KEM. Does that research affect it? 
 Not in practice. The speed-up only applies when a part of the maths called the ring degree grows, and ML-KEM keeps it fixed at 256, so ML-KEM-1024 and ML-KEM-768 as Raazdar uses them are untouched. And Raazdar never relies on ML-KEM alone: every key is a mix of ML-KEM-768 and P-384, so someone would have to break both. If a standard ever does weaken, signed app updates let us change it within hours. What is “harvest now, decrypt later”? 
 Recording encrypted traffic today and storing it until a future computer, or new maths, can open it. It is why the encryption you choose today matters for secrets that must stay secret for years: client files, medical details, business plans, family matters. Raazdar's post-quantum keys are designed so that a recording of your chats and calls stays locked. Is anything in Raazdar not post-quantum yet? 
-Yes, and we say so. The signatures that prove an ID is genuine are still classic P-384. Apple (iMessage PQ3) and Signal made the same choice, because a signature can't be broken later from a recording; it only matters at the moment someone is talking. We plan to add ML-DSA signatures. Calls with someone on an older Raazdar version use standard call encryption only, and the call screen won't show “Post-quantum”. 
+Very little, and we list it. Since version 7.13 identities and app updates are also signed with ML-DSA-87, and the app's connection to our server has its own ML-KEM-1024 layer. What remains at a lower level is some web requests (browsers only offer ML-KEM-768 today), the Android wake-up line and Work seat certificates. None of them carries your messages. Calls with someone on an older app version use standard call encryption, and the call screen won't show “Post-quantum”. Every key, listed . 
 
 ## Post-quantum today, not in 2029. 
 Free for everyone, no phone number needed. Open Raazdar
@@ -1119,7 +1123,7 @@ Open You → Move to a new device . Scan the QR code (or open the link) on the n
 Yes. Android app: turn on You → Ring when closed. Calls then ring like a normal phone call and new messages show “New message”, even when Raazdar is closed. It uses a quiet private connection to the Raazdar server, not Google, and pauses while Hide my IP is on. In a browser: turn on You → Notifications. On iPhone, add Raazdar to your Home Screen first. Notices only ever say “Incoming Raazdar call” or “New message”, never a name or message. Are calls encrypted? Can the other person see my IP address? 
 Calls are end-to-end encrypted. The call is set up inside your encrypted chat, so nobody can slip into the middle, and the audio and video are encrypted between the two phones. On top of that, every sound and video frame is encrypted a second time with a fresh key that travels inside your post-quantum chat, so a recording of the call can't be opened later even by a quantum computer (the call screen says “Post-quantum” when both phones have it). Every call goes through our relay, so neither of you learns the other's IP address. The relay can't hear or see the call and keeps no logs. Calls are switched off on the Tor address, because a call can't travel over Tor without revealing your IP. With Plus or Work you can also make group calls: voice with up to 8 people, video with up to 4. Is Raazdar safe from quantum computers and AI code-breaking? 
 Raazdar was built post-quantum from day one. Every chat starts with ML-KEM-1024, the NIST post-quantum standard at its strongest level, combined with classic P-384, and keeps refreshing its keys with ML-KEM about every hour. The sealed-sender envelope and, since version 7.10, every voice, video and group call are protected the same way. A message or call recorded today can't be opened later unless someone breaks both the classic and the post-quantum maths. No app can honestly promise to be “AI-proof”; what we promise is to use the strongest published standards and update quickly. The full picture . Is Raazdar's encryption “military grade”? 
-“Military grade” is a marketing phrase, not a standard, so we don't use it. The real benchmark is the US NSA's CNSA 2.0 suite for classified systems. Raazdar's chats, calls, files, backups and letters use the algorithms it names: ML-KEM-1024 (combined with P-384), AES-256 and SHA-384, and your vault is locked with Argon2id. Two parts are still classic and are listed openly, with the plan for each: the signatures that prove an ID is genuine, and the signatures on app updates. See every key and algorithm . Does Raazdar keep a record of my calls? 
+“Military grade” is a marketing phrase, not a standard, so we don't use it. The real benchmark is the US NSA's CNSA 2.0 suite for classified systems. Raazdar's chats, calls, files, backups and letters use the algorithms it names: ML-KEM-1024 (combined with P-384), AES-256 and SHA-384, and your vault is locked with Argon2id. Identities and app updates are also signed with ML-DSA-87, and the app's connection to our server has its own ML-KEM-1024 layer. What's left at a lower level (some web requests, which browsers limit to ML-KEM-768) carries no messages, and is listed openly. See every key and algorithm . Does Raazdar keep a record of my calls? 
 No. Our server keeps no call logs: not who called whom, when, or for how long. Your call history exists only inside the encrypted app on your phone and your contact's phone, and it is gone when you delete the chat or use the emergency erase. Can someone hack my phone by sending me a photo, video or invitation? 
 Photos and videos can't run programs by themselves. Scams like fake wedding invitations work by sending an app (an .apk file) dressed up as a card or PDF, or a link. Raazdar's Safe Media shield checks what every file really is, not what its name says. Disguised apps are blocked, other apps get a clear warning, and every photo is rebuilt from its pixels so nothing can hide inside it. From people you haven't added, photos stay hidden, files stay locked and links are flagged until you accept the chat. All of this happens on your phone; our server never sees your files. What is a safety number, and how does it protect my chats and calls? 
 Every Raazdar ID is made from its owner's secret key, so our server can't quietly swap in a fake. The safety number protects against the other risk: being given the wrong ID in the first place. Open a chat, tap ⋮ → Verify safety number, and compare the 60 digits with your contact in person or on a video call. If they match, tap Mark as verified and a ✓ appears by their name. During every call, both phones also show a 4-picture call code made from that call's encryption keys. Read the pictures to each other: if they're the same, no one is in the middle of the call. Can Raazdar tell if a scammer is watching my screen? 

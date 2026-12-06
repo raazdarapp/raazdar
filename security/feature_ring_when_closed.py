@@ -67,9 +67,9 @@ out.bad=pushPayload({p256dh:'AAAA',auth:'BBBB'},{k:'msg'})===null;
 // the service worker shows the right notice for each kind
 const shown=[]; const self={addEventListener:(t,f)=>{self['on'+t]=f},registration:{showNotification:(t,o)=>{shown.push([t,o]);return Promise.resolve()}},clients:{claim(){}},skipWaiting(){}};
 new Function('self','caches','fetch',fs.readFileSync('public/sw.js','utf8'))(self,{},()=>{});
-for (const d of [{k:'call'},{k:'msg'},null]) self.onpush({data:d?{json:()=>d}:null,waitUntil:()=>{}});
+(async()=>{ for (const d of [{k:'call'},{k:'msg'},null]) { const ps=[]; self.onpush({data:d?{json:()=>d}:null,waitUntil:(p)=>ps.push(p)}); await Promise.all(ps); }
 out.sw=shown.map(([t,o])=>[t,!!o.requireInteraction]);
-console.log(JSON.stringify(out));
+console.log(JSON.stringify(out)); })();
 """
 
 async def main():

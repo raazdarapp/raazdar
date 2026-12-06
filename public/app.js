@@ -18,7 +18,7 @@
 // although Tor already encrypts and authenticates .onion connections. There we use our bundled,
 // audited implementation (pq.js), which is byte-for-byte compatible with the browser's own.
 const IS_ONION = /\.onion$/i.test(location.hostname);
-const APP_VER = "Raazdar 7.12.0"; // the one place the version lives (server, update script and error screen read it); bump sw.js cache too
+const APP_VER = "Raazdar 7.13.0"; // the one place the version lives (server, update script and error screen read it); bump sw.js cache too
 const BUILTIN_CRYPTO = !crypto.subtle && IS_ONION && !!(self.PQ && self.PQ.subtle);
 const subtle = crypto.subtle || (BUILTIN_CRYPTO ? self.PQ.subtle : undefined);
 const $ = (s) => document.querySelector(s);
@@ -255,6 +255,13 @@ let K = null; // live keys: {sign, ecdh, spk: Map(id -> {ecdh, kem, kem2})}
 const K1024 = () => !!(self.PQ2 && self.PQ2.kem1024);
 const kemBy = (n) => (n === 1568 || n === 3168 ? self.PQ2.kem1024 : PQ.kem);
 const kemEnc = (pk) => kemBy(pk.length).encapsulate(pk);
+// ML-DSA-87 (NSA CNSA 2.0 signatures) since 7.13: every account gets a post-quantum signing key next to its P-384
+// key. It co-signs prekeys, the list of linked devices and the start of every conversation. Once a contact's
+// ML-DSA key has been seen it is pinned: a missing or different one is treated as tampering.
+const D87 = () => !!(self.PQ2 && self.PQ2.dsa87);
+const dsaSign = (msg) => b64(self.PQ2.dsa87.sign(msg, unb64(S.me.dsaPriv)));
+const dsaOk = (sigB64, msg, pkB64) => { try { return typeof sigB64 === "string" && self.PQ2.dsa87.verify(unb64(sigB64), msg, unb64(pkB64)); } catch { return false; } };
+const spkMsg3 = (p) => concat(enc.encode("rzspk3|" + p.id), unb64(p.pub), unb64(p.kem), p.kem2 ? unb64(p.kem2) : new Uint8Array(0));
 const kemDec = (ct, sk) => { if ((ct.length === 1568) !== (sk.length === 3168)) throw new Error("kem mismatch"); return kemBy(sk.length).decapsulate(ct, sk); };
 async function genSpk(dev = (S && S.me && S.me.dev) || "") {
   const kp = await subtle.generateKey(ECDH, true, ["deriveBits"]);
@@ -268,9 +275,10 @@ async function genSpk(dev = (S && S.me && S.me.dev) || "") {
     out.kem2 = b64(q2.publicKey); out.kem2Priv = b64(q2.secretKey);
     out.sig2 = b64(await subtle.sign(SIG, K.sign, concat(enc.encode("rzspk2|" + id), pub, pq.publicKey, q2.publicKey)));
   }
+  if (D87() && S && S.me && S.me.dsaPriv) out.sig3 = dsaSign(spkMsg3(out)); // post-quantum co-signature
   return out;
 }
-const spkPublic = (s) => ({ id: s.id, pub: s.pub, kem: s.kem, sig: s.sig, ...(s.kem2 ? { kem2: s.kem2, sig2: s.sig2 } : {}) });
+const spkPublic = (s) => ({ id: s.id, pub: s.pub, kem: s.kem, sig: s.sig, ...(s.kem2 ? { kem2: s.kem2, sig2: s.sig2 } : {}), ...(s.sig3 ? { sig3: s.sig3 } : {}) });
 async function newIdentity(name) {
   const s = await subtle.generateKey(ECDSA, true, ["sign", "verify"]);
   const e = await subtle.generateKey(ECDH, true, ["deriveBits"]);
@@ -298,6 +306,14 @@ async function spkPriv(id) {
   const k = { ecdh: await subtle.importKey("jwk", s.priv, ECDH, false, ["deriveBits"]), kem: unb64(s.kemPriv), ...(s.kem2Priv ? { kem2: unb64(s.kem2Priv) } : {}) };
   K.spk.set(id, k); return k;
 }
+async function ensureDsa(state) { // the post-quantum identity signing key, vouched for by the P-384 identity key
+  if (state.me.dsa || !D87() || state.me.dev) return false;
+  const kp = self.PQ2.dsa87.keygen(), sk = await subtle.importKey("jwk", state.me.signPriv, ECDSA, false, ["sign"]);
+  state.me.dsa = b64(kp.publicKey); state.me.dsaPriv = b64(kp.secretKey);
+  state.me.dsig = b64(await subtle.sign(SIG, sk, concat(enc.encode("rzdsa1|"), kp.publicKey)));
+  if (state === S) persist();
+  return true;
+}
 async function ensureIkem(state) { // long-term ML-KEM-1024 identity key, signed by the identity key (letters that open months later)
   if (state.me.ikem || !K1024() || state.me.dev) return;
   const kp = self.PQ2.kem1024.keygen(), sk = await subtle.importKey("jwk", state.me.signPriv, ECDSA, false, ["sign"]);
@@ -308,9 +324,13 @@ async function ensureIkem(state) { // long-term ML-KEM-1024 identity key, signed
 async function register(state = S) {
   if (state.me.dev) return registerDevice(state);
   await ensureIkem(state);
+  if ((await ensureDsa(state)) && state === S) {
+    const s2 = await genSpk(); S.spks.push(s2); persist(); // a fresh prekey, co-signed with the new key
+    if (S.dl && S.dl.devs && S.dl.devs.length) setTimeout(async () => { try { const dl = await signDevList(S.dl.devs); if ((await sendDevs(dl)).ok) { S.dl = dl; persist(); } } catch {} }, 4000); // and the device list
+  }
   const cur = state.spks[state.spks.length - 1];
   if (!state.me.pow) { state.me.pow = await solvePow(state.me.signPub, 18); if (state === S) persist(); } // solved once per account
-  const send = () => fetch(BASE() + "/api/register", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sign: state.me.signPub, ecdh: state.me.ecdhPub, sig: state.me.sig, spk: spkPublic(cur), ...(state.me.ikem ? { ikem: state.me.ikem, isig: state.me.isig } : {}), pow: state.me.pow, ...(state.me.consent ? { consent: state.me.consent } : {}), ...(obInvite ? { invite: obInvite } : {}) }) });
+  const send = () => fetch(BASE() + "/api/register", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sign: state.me.signPub, ecdh: state.me.ecdhPub, sig: state.me.sig, spk: spkPublic(cur), ...(state.me.ikem ? { ikem: state.me.ikem, isig: state.me.isig } : {}), ...(state.me.dsa ? { dsa: state.me.dsa, dsig: state.me.dsig } : {}), pow: state.me.pow, ...(state.me.consent ? { consent: state.me.consent } : {}), ...(obInvite ? { invite: obInvite } : {}) }) });
   let r = await send(), j = await r.json().catch(() => ({}));
   if (r.status === 400 && j.bits) { await sleep(0); state.me.pow = await solvePow(state.me.signPub, j.bits); if (state === S) persist(); r = await send(); j = await r.json().catch(() => ({})); }
   if (r.status === 503) throw new Error("The server is full right now — try again later");
@@ -332,7 +352,7 @@ async function registerDevice(state = S) { // linked device: register this devic
 async function maintainKeys() {
   const now = Date.now(); let changed = false;
   const cur = S.spks[S.spks.length - 1];
-  if (!cur || now - cur.created > SPK_ROTATE || (K1024() && !cur.kem2)) { // also right away when this phone can add the ML-KEM-1024 key
+  if (!cur || now - cur.created > SPK_ROTATE || (K1024() && !cur.kem2) || (D87() && S.me.dsaPriv && !cur.sig3)) { // also right away when this phone can add the ML-KEM-1024 key
     const s = await genSpk(); S.spks.push(s); changed = true;
     if (ready) inbox.send(JSON.stringify({ t: "spk", spk: spkPublic(s) }));
   }
@@ -351,25 +371,31 @@ async function fetchVerifiedKeys(id) {
   if ((await idFromSignKey(signRaw)) !== id) throw new Error("Key mismatch — possible tampering");
   const sk = await importPub(signRaw, ECDSA, ["verify"]);
   if (!(await subtle.verify(SIG, sk, unb64(k.sig), unb64(k.ecdh)))) throw new Error("Bad identity signature — possible tampering");
+  let dsa = null; // their post-quantum signing key, if they have one, vouched for by their identity key
+  try { if (D87() && typeof k.dsa === "string" && unb64(k.dsa).length === 2592 && (await subtle.verify(SIG, sk, unb64(k.dsig || ""), concat(enc.encode("rzdsa1|"), unb64(k.dsa))))) dsa = k.dsa; } catch {}
+  const pinned = (S && (S.contacts[id] || (S.hidden || {})[id] || {}).dsa) || (S && id === S.me.id ? S.me.dsa : null);
+  if (pinned && dsa !== pinned) throw new Error(dsa ? "This contact's post-quantum identity key changed — possible tampering, not sending" : "This contact's post-quantum identity key went missing — possible tampering, not sending");
   const spkGood = async (p, dev) => !!p && !!p.kem && typeof p.id === "string" && (dev ? p.id.length === 18 && p.id.startsWith(dev) : p.id.length === 12) && (await subtle.verify(SIG, sk, unb64(p.sig), concat(enc.encode(p.id), unb64(p.pub), unb64(p.kem))));
   const kem2Of = async (p) => { // the ML-KEM-1024 key, only if it's signed together with the rest of the prekey
     try { if (!K1024() || typeof p.kem2 !== "string" || typeof p.sig2 !== "string") return null; const q2 = unb64(p.kem2); if (q2.length !== 1568) return null;
       return (await subtle.verify(SIG, sk, unb64(p.sig2), concat(enc.encode("rzspk2|" + p.id), unb64(p.pub), unb64(p.kem), q2))) ? p.kem2 : null; } catch { return null; }
   };
   const pick = async (p) => { const k2 = await kem2Of(p); return { id: p.id, pub: p.pub, kem: p.kem, ...(k2 ? { kem2: k2 } : {}) }; };
+  const pq3 = (p, need) => (!dsa ? true : p.sig3 ? dsaOk(p.sig3, spkMsg3({ ...p, kem2: p.kem2 && unb64(p.kem2).length === 1568 ? p.kem2 : null }), dsa) : !need); // ML-DSA co-signature
   // linked devices: only devices in the list signed by their identity key, each with its own signed prekey
   const devs = {}; let dlTs = 0;
   if (k.dl && Array.isArray(k.dl.devs) && k.dl.devs.length <= 4 && k.dl.devs.every((d) => DEV_RE.test(d)) &&
-      (await subtle.verify(SIG, sk, unb64(k.dl.sig || ""), enc.encode(`rzdevs1|${id}|${+k.dl.ts}|${k.dl.devs.join(",")}`)))) {
+      (await subtle.verify(SIG, sk, unb64(k.dl.sig || ""), enc.encode(`rzdevs1|${id}|${+k.dl.ts}|${k.dl.devs.join(",")}`))) &&
+      (!dsa || !k.dl.devs.length || dsaOk(k.dl.ds, enc.encode(`rzdevs1|${id}|${+k.dl.ts}|${k.dl.devs.join(",")}`), dsa))) { // with an ML-DSA key, the device list must be co-signed too
     dlTs = +k.dl.ts;
-    for (const d of k.dl.devs) { const p = (k.devs || {})[d]; if (await spkGood(p, d)) devs[d] = await pick(p); }
+    for (const d of k.dl.devs) { const p = (k.devs || {})[d]; if ((await spkGood(p, d)) && pq3(p, false)) devs[d] = await pick(p); } // computers linked before 7.13 have no ML-DSA key
   }
-  const main = k.spk && (await spkGood(k.spk, "")) ? await pick(k.spk) : null;
+  const main = k.spk && (await spkGood(k.spk, "")) && pq3(k.spk, true) ? await pick(k.spk) : null;
   if (k.spk && !main) throw new Error("Bad prekey signature — possible tampering");
   if (!main && !Object.keys(devs).length) throw new Error("Bad prekey signature — possible tampering");
   let ikem = null;
   try { if (K1024() && typeof k.ikem === "string" && unb64(k.ikem).length === 1568 && (await subtle.verify(SIG, sk, unb64(k.isig || ""), concat(enc.encode("rzikem1|"), unb64(k.ikem))))) ikem = k.ikem; } catch {}
-  return { sign: k.sign, ecdh: k.ecdh, spk: main, devs, dlTs, spkAt: Date.now(), staff: !!k.staff, ...(ikem ? { ikem } : {}) };
+  return { sign: k.sign, ecdh: k.ecdh, spk: main, devs, dlTs, spkAt: Date.now(), staff: !!k.staff, ...(ikem ? { ikem } : {}), ...(dsa ? { dsa } : {}) };
 }
 async function refreshKeys(c, force) {
   if (force || (!c.spk && !c.devs) || Date.now() - (c.spkAt || 0) > 10 * 60e3) {
@@ -377,6 +403,7 @@ async function refreshKeys(c, force) {
     if (k.sign !== c.sign || k.ecdh !== c.ecdh) throw new Error("This contact's identity changed — not sending");
     if ((c.k2 || (c.spk && c.spk.kem2)) && k.spk && !k.spk.kem2) throw new Error("This contact's stronger post-quantum key went missing — possible tampering, not sending");
     if (k.spk && k.spk.kem2) c.k2 = true;
+    if (k.dsa) c.dsa = k.dsa;
     if (k.ikem) { if (c.ikem && c.ikem !== k.ikem) throw new Error("This contact's identity changed — not sending"); c.ikem = k.ikem; }
     c.spk = k.spk; c.spkAt = k.spkAt; c.staff = k.staff;
     if (k.dlTs >= (c.dlTs || 0)) { c.devs = k.devs; c.dlTs = k.dlTs; } // never accept an older device list
@@ -452,6 +479,7 @@ async function ratchetStep(st, theirDh, kctIn) {
   }
   [st.RK, st.CKs] = await kdfRK(st.RK, concat(await dhJ(st.DHs.priv, st.DHr), ssOut));
 }
+const initMsg = (from, to, i) => concat(enc.encode(`rzinit1|${from}>${to}|${i.spk}|`), unb64(i.e), unb64(i.q));
 const x3dhSK = (dh1, dh2, ss, ephRaw) => hkdfBits(concat(dh1, dh2, ss), ephRaw, "gc4-x3dh", 256);
 
 // ---------------- seal / unseal (hybrid PQ sealed sender + ratchet) ----------------
@@ -475,7 +503,9 @@ async function seal(c, body, tgt) {
       let st = ss_.active && ss_.s[ss_.active];
       if (!st) { // start a new session from this envelope's handshake
         const sk = await x3dhSK(dh1, await dh(K.ecdh, spkPub), ss, ephRaw);
-        st = { sid: rid(9), RK: b64(sk), DHs: await genDH(), DHr: spk.pub, CKr: null, Ns: 0, Nr: 0, PN: 0, skipped: {}, init: { spk: spk.id, e: b64(ephRaw), q: b64(kct) }, created: Date.now() };
+        const init = { spk: spk.id, e: b64(ephRaw), q: b64(kct) };
+        if (D87() && S.me.dsaPriv) init.ds = dsaSign(initMsg(S.me.id, c.id, init)); // post-quantum proof that this conversation really starts from us
+        st = { sid: rid(9), RK: b64(sk), DHs: await genDH(), DHr: spk.pub, CKr: null, Ns: 0, Nr: 0, PN: 0, skipped: {}, init, created: Date.now() };
         [st.RK, st.CKs] = await kdfRK(st.RK, await dhJ(st.DHs.priv, st.DHr));
         ss_.s[st.sid] = st; ss_.active = st.sid;
       }
@@ -523,6 +553,7 @@ async function unseal(envStr) {
     if (!st) {
       if (!h.init) { const e = new Error("unknown session"); e.heal = skey; throw e; }
       const sp = S.spks.find((x) => x.id === h.init.spk); if (!sp) { const e = new Error("expired prekey"); e.heal = skey; throw e; }
+      if (keys.dsa && D87() && !dsaOk(h.init.ds, initMsg(from, S.me.id, h.init), keys.dsa)) throw new Error("session start not signed by their post-quantum key"); // pinned ML-DSA key: the start must be co-signed
       const p0 = await spkPriv(sp.id), e0 = unb64(h.init.e);
       const sk = await x3dhSK(await dh(p0.ecdh, await importPub(e0, ECDH)), await dh(p0.ecdh, await importPub(unb64(keys.ecdh), ECDH)), (() => { const q = unb64(h.init.q); if (q.length === 1568) { if (!p0.kem2) throw new Error("no 1024 key"); return kemDec(q, p0.kem2); } return kemDec(q, p0.kem); })(), e0);
       st = { sid: h.sid, RK: b64(sk), DHs: { pub: sp.pub, priv: sp.priv }, DHr: null, CKs: null, CKr: null, Ns: 0, Nr: 0, PN: 0, skipped: {}, created: Date.now() };
@@ -605,12 +636,37 @@ async function unlinkedHere() { // this linked device was removed, or the main p
 // ---------------- network ----------------
 let inbox = null, drop = null, ready = false, dropReady = false, retry = 1000, devsWait = null;
 const wsUrl = () => BASE().replace(/^http/, "ws") + "/ws";
+// Post-quantum channel (7.13): the server offers a fresh ML-KEM-1024 key for this connection only; we encapsulate
+// a secret to it, and from then on every frame both ways is AES-256-GCM encrypted and numbered (see server.js).
+const tunIv = (n) => { const b = new Uint8Array(12); new DataView(b.buffer).setBigUint64(4, n); return b; };
+async function tunnelUp(ws, m) {
+  if (!K1024() || typeof m.pk !== "string") return false;
+  const pk = unb64(m.pk); if (pk.length !== 1568) return false;
+  const { cipherText, sharedSecret } = kemEnc(pk);
+  ws.send(JSON.stringify({ t: "pq", ct: b64(cipherText) }));
+  const base = await subtle.importKey("raw", sharedSecret, "HKDF", false, ["deriveKey"]); sharedSecret.fill(0);
+  const kd = (info) => subtle.deriveKey({ name: "HKDF", hash: "SHA-384", salt: enc.encode(m.nonce), info: enc.encode(info) }, base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  const [ks, kr] = await Promise.all([kd("rz-ws1 c2s"), kd("rz-ws1 s2c")]);
+  let cs = 0n, cr = 0n, q = Promise.resolve(); const raw = ws.send.bind(ws);
+  ws.send = (str) => { const n = cs++; q = q.then(async () => { if (ws.readyState === 1) raw(new Uint8Array(await subtle.encrypt({ name: "AES-GCM", iv: tunIv(n) }, ks, enc.encode(str)))); }).catch(() => {}); };
+  ws.tunOpen = (buf) => { const n = cr++; return subtle.decrypt({ name: "AES-GCM", iv: tunIv(n) }, kr, buf).then((b) => dec.decode(b)); };
+  ws.tun = true; return true;
+}
+// frames are opened strictly in order (each has the next number); anything that doesn't open closes the connection
+function tunRead(ws, handler) {
+  let rq = Promise.resolve();
+  return (ev) => {
+    if (ws.tun) { if (typeof ev.data === "string") return; rq = rq.then(() => ws.tunOpen(ev.data)).then((t) => handler(JSON.parse(t)), () => { try { ws.close(); } catch {} }); }
+    else if (typeof ev.data === "string") { let m; try { m = JSON.parse(ev.data); } catch { return; } rq = rq.then(() => handler(m)); }
+  };
+}
 function connect() {
   if (!S) return;
-  inbox = new WebSocket(wsUrl());
-  inbox.onmessage = async (ev) => {
-    const m = JSON.parse(ev.data);
+  inbox = new WebSocket(wsUrl()); inbox.binaryType = "arraybuffer";
+  const me = inbox;
+  inbox.onmessage = tunRead(me, async (m) => {
     if (m.t === "challenge") {
+      try { await tunnelUp(me, m); } catch {}
       const sig = await subtle.sign(SIG, K.sign, enc.encode("gc2-auth:" + m.nonce));
       inbox.send(JSON.stringify({ t: "auth", id: S.me.id, sig: b64(sig), ...(myDev() ? { dev: myDev() } : {}) }));
     } else if (m.t === "legacy" && Array.isArray(m.items)) { legacyReceive(m.items);
@@ -629,22 +685,23 @@ function connect() {
     else if (m.t === "deleted") { if (onDeleted) onDeleted(); }
     else if (m.t === "devs") { const w = devsWait; devsWait = null; if (w) w(m); }
     else if (m.t === "error" && m.error === "auth failed") register().then(() => inbox.close()).catch(() => {}); // RAM-only server restarted
-  };
+  });
   inbox.onclose = (ev) => {
     if (ev && ev.code === 4004 && myDev()) return unlinkedHere(); // removed from the main phone
     ready = false; setConn(); if (S && !wiping) setTimeout(connect, retry + Math.random() * 1000); retry = Math.min(retry * 2, 8000); }; // jitter: thousands of phones don't reconnect at the same instant
 }
 function connectDrop() {
-  drop = new WebSocket(wsUrl());
-  drop.onopen = () => { dropReady = true; setConn(); flushOutbox(); };
-  drop.onmessage = (ev) => {
-    const m = JSON.parse(ev.data); if (!S) return;
+  drop = new WebSocket(wsUrl()); drop.binaryType = "arraybuffer";
+  const me = drop;
+  drop.onmessage = tunRead(me, async (m) => {
+    if (m.t === "challenge") { try { await tunnelUp(me, m); } catch {} if (drop === me) { dropReady = true; setConn(); flushOutbox(); } return; }
+    if (!S) return;
     const i = S.outbox.findIndex((o) => o.mid === m.mid); if (i < 0) return;
     if (m.t === "error" && m.error === "busy") { clearTimeout(retryT); retryT = setTimeout(flushOutbox, 30e3 + Math.random() * 30e3); return; }
     const o = S.outbox.splice(i, 1)[0];
     if (o.local) setStatus(o.conv || o.to, o.local, m.t === "queued" ? "sent" : "failed");
     persist();
-  };
+  });
   drop.onclose = () => { dropReady = false; setConn(); if (S && !wiping) setTimeout(connectDrop, 1500 + Math.random() * 2000); };
 }
 let retryT = null;
@@ -2417,7 +2474,7 @@ function wipeDialog() {
 function securityDialog() {
   const cur = S.spks[S.spks.length - 1];
   modal("Security", `
-    <div class="kv"><b>Key exchange</b><span>ECDH P-384 + ${K1024() ? "ML-KEM-1024 (hybrid; ML-KEM-768 with older apps)" : "ML-KEM-768 (hybrid)"}</span><b>Post-quantum</b><span>✓ NIST FIPS 203</span><b>Per-message keys</b><span>✓ Double Ratchet (self-healing)</span><b>Encryption</b><span>AES-256-GCM</span><b>Key derivation</b><span>HKDF-SHA-384</span><b>Calls</b><span id="sec-calls">Post-quantum shield (AES-256-GCM, key via ML-KEM)</span><b>Signatures</b><span>ECDSA P-384</span><b>Device vault</b><span>${vaultKdf.a2 ? `Argon2id ${Math.round(vaultKdf.a2.m / 1024)} MiB → AES-256-GCM` : "PBKDF2-SHA-384 ×600k (moves to Argon2id at next unlock)"}</span><b>Crypto engine</b><span>${BUILTIN_CRYPTO ? "Raazdar built-in (audited @noble)" : "Browser built-in"}</span><b>Prekey age</b><span>${Math.round((Date.now() - cur.created) / 3600e3)} h (rotates daily)</span><b>App code</b><span>${NATIVE ? "Bundled in the app ✓" : "Loaded from server"}</span><b>Screenshots</b><span>${NATIVE ? "Blocked ✓" : "Not blockable in a browser"}</span><b>Cover traffic</b><span>${S.settings.cover !== false ? "On ✓" : "Off"}</span><b>Connection</b><span>${location.hostname.endsWith(".onion") ? "Tor onion service ✓" : TOR_ON() ? "Through Tor (Hide my IP) ✓" : "⚠ Not via Tor"}</span></div>
+    <div class="kv"><b>Key exchange</b><span>ECDH P-384 + ${K1024() ? "ML-KEM-1024 (hybrid; ML-KEM-768 with older apps)" : "ML-KEM-768 (hybrid)"}</span><b>Post-quantum</b><span>✓ NIST FIPS 203</span><b>Per-message keys</b><span>✓ Double Ratchet (self-healing)</span><b>Encryption</b><span>AES-256-GCM</span><b>Key derivation</b><span>HKDF-SHA-384</span><b>Calls</b><span id="sec-calls">Post-quantum shield (AES-256-GCM, key via ML-KEM)</span><b>Signatures</b><span>${D87() && S.me.dsa ? "ECDSA P-384 + ML-DSA-87" : "ECDSA P-384"}</span><b>Server link</b><span>${inbox && inbox.tun ? "TLS + ML-KEM-1024 channel ✓" : "TLS"}</span><b>Device vault</b><span>${vaultKdf.a2 ? `Argon2id ${Math.round(vaultKdf.a2.m / 1024)} MiB → AES-256-GCM` : "PBKDF2-SHA-384 ×600k (moves to Argon2id at next unlock)"}</span><b>Crypto engine</b><span>${BUILTIN_CRYPTO ? "Raazdar built-in (audited @noble)" : "Browser built-in"}</span><b>Prekey age</b><span>${Math.round((Date.now() - cur.created) / 3600e3)} h (rotates daily)</span><b>App code</b><span>${NATIVE ? "Bundled in the app ✓" : "Loaded from server"}</span><b>Screenshots</b><span>${NATIVE ? "Blocked ✓" : "Not blockable in a browser"}</span><b>Cover traffic</b><span>${S.settings.cover !== false ? "On ✓" : "Off"}</span><b>Connection</b><span>${location.hostname.endsWith(".onion") ? "Tor onion service ✓" : TOR_ON() ? "Through Tor (Hide my IP) ✓" : "⚠ Not via Tor"}</span></div>
     <p class="small"><b>Sealed sender:</b> the server can't see who sent a message. <b>Padding:</b> it can't tell how long a message is. <b>Cover traffic:</b> it can't tell when you're really chatting.</p>
     <p class="muted small">No app can protect you if your phone itself is hacked, if someone sees your screen, or if the person you're messaging shares your messages.</p>`,
     [["Close", () => {}]]);
@@ -2600,6 +2657,10 @@ function decoyDialog() {
 // manifest is signed with Raazdar's update key (kept on GitHub, never on the server) and every file matches
 // its signed SHA-256; it's used from the next start, and the phone falls back to its built-in copy if a new
 // version fails to start twice. See Ota.kt / RaazdarUpdate.swift and tools/ota-sign.py.
+// Post-quantum co-signature (ML-DSA-87): once the key is pinned here (GitHub adds it on the first signed build
+// after the OTA_MLDSA_SEED secret exists), every update must ALSO carry a valid ML-DSA signature, checked by this
+// already-installed code before anything is handed to the phone. Forging an update then needs both keys.
+const OTA_DSA_PUB = "";
 let otaBusy = false;
 async function otaCheck() {
   if (otaBusy || !NATIVE || !NATIVE.otaInfo || wiping) return; otaBusy = true;
@@ -2612,6 +2673,11 @@ async function otaCheck() {
     if (plat === "android" && !STORE_BUILD && +info.native > 0 && +m.native > +info.native) apkBanner(); // the Play Store updates its own copy
     if (m.platform !== plat || !(m.seq > info.seq) || m.seq === info.bad || (m.min_native || 1) > info.api) return;
     const sig = (await get(`/ota/${plat}.sig`, true)).trim();
+    if (OTA_DSA_PUB) { // refuse any update without a valid post-quantum co-signature
+      if (!D87()) return;
+      const s2 = (await get(`/ota/${plat}.sig2`, true)).trim();
+      if (!dsaOk(s2, enc.encode(text), OTA_DSA_PUB)) return;
+    }
     if (!(await Promise.resolve(NATIVE.otaBegin(text, sig)))) return;
     for (const [name, f] of Object.entries(m.files || {})) {
       const buf = await get(f.url);
@@ -3254,7 +3320,9 @@ async function syncPush() {
     if (sub) { const cur = sub.options && sub.options.applicationServerKey ? toB64u(new Uint8Array(sub.options.applicationServerKey)) : ""; if (cur !== key) { await sub.unsubscribe(); sub = null; } }
     if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(key) });
     const keys = (sub.toJSON && sub.toJSON().keys) || null; // the server encrypts "call"/"msg" to these, so Apple/Google can't read it
-    if (inbox && inbox.readyState === 1 && ready) inbox.send(JSON.stringify({ t: "push", endpoint: sub.endpoint, ...(keys && keys.p256dh && keys.auth ? { keys: { p256dh: keys.p256dh, auth: keys.auth } } : {}) }));
+    // and, inside that, with a 256-bit key only this browser and our server hold (quantum-safe, 7.13)
+    let pk = null; try { pk = await IDB_RAW.get("pushk"); if (!(pk instanceof Uint8Array) || pk.length !== 32) { pk = rand(32); await IDB_RAW.set("pushk", pk); } } catch { pk = null; }
+    if (inbox && inbox.readyState === 1 && ready) inbox.send(JSON.stringify({ t: "push", endpoint: sub.endpoint, ...(keys && keys.p256dh && keys.auth ? { keys: { p256dh: keys.p256dh, auth: keys.auth } } : {}), ...(pk ? { pk: b64(pk) } : {}) }));
   } catch {}
 }
 async function pushOff() {
@@ -3385,8 +3453,8 @@ function a2hsDialog() {
 // sessions; your contacts' apps send each device its own sealed copy. The list is signed by your identity key.
 async function signDevList(devs) {
   const ts = Math.max(Date.now(), ((S.dl && +S.dl.ts) || 0) + 1);
-  const sig = await subtle.sign(SIG, K.sign, enc.encode(`rzdevs1|${S.me.id}|${ts}|${devs.join(",")}`));
-  return { ts, devs, sig: b64(sig) };
+  const msg = enc.encode(`rzdevs1|${S.me.id}|${ts}|${devs.join(",")}`), sig = await subtle.sign(SIG, K.sign, msg);
+  return { ts, devs, sig: b64(sig), ...(D87() && S.me.dsaPriv ? { ds: dsaSign(msg) } : {}) };
 }
 function sendDevs(dl) {
   return new Promise((res) => { if (!ready) return res({ ok: false }); devsWait = res; inbox.send(JSON.stringify({ t: "devs", dl })); setTimeout(() => { if (devsWait === res) { devsWait = null; res({ ok: false }); } }, 8000); });
@@ -3876,6 +3944,11 @@ function wsAsk(t, payload, reply, ms = 9000) {
 }
 function onPlanFrame(m) { // frames from the server about plans
   if (m.t === "plan") {
+    const up = m.upgraded; delete m.upgraded; // the same pass, now with the server's quantum-safe keyed hash
+    if (up && typeof up === "object") {
+      const same = (x) => x && x.id === up.id && x.tier === up.tier && +x.exp === +up.exp && (x.org || "") === (up.org || "");
+      if (S.plan && same(S.plan.pass)) { S.plan.pass = up; persist(); } else if (S.org && same(S.org.pass)) { S.org.pass = up; persist(); }
+    }
     PLAN = { ...m, rejected: m.tier === "free" && !!m.error };
     if (m.error === "removed" && S.org && S.org.role === "member") { orgLeftLocally("Your organisation removed your seat"); }
     if (tab === "you") renderYou();

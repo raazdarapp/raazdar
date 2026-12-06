@@ -115,7 +115,10 @@ const spkOk = async (signRaw, s) => {
   if (typeof s.kem2 !== "string" || typeof s.sig2 !== "string" || unb64(s.kem2).length !== KEM2_LEN) return false;
   return verify(signRaw, s.sig2, concat(new TextEncoder().encode("rzspk2|" + s.id), unb64(s.pub), unb64(s.kem), unb64(s.kem2)));
 };
-const pubSpk = (s) => ({ id: s.id, pub: s.pub, kem: s.kem, sig: s.sig, ...(typeof s.kem2 === "string" ? { kem2: s.kem2, sig2: s.sig2 } : {}) });
+// since 7.13 also an ML-DSA-87 signature (sig3) by the account's post-quantum identity key; apps check it
+const DSA_SIG_B64 = 6172, DSA_PK_LEN = 2592;
+const dsaSigOk = (x) => typeof x === "string" && x.length <= DSA_SIG_B64 && /^[A-Za-z0-9+/=]+$/.test(x);
+const pubSpk = (s) => ({ id: s.id, pub: s.pub, kem: s.kem, sig: s.sig, ...(typeof s.kem2 === "string" ? { kem2: s.kem2, sig2: s.sig2 } : {}), ...(dsaSigOk(s.sig3) ? { sig3: s.sig3 } : {}) });
 
 // ---------- linked devices (v7.9) ----------
 // One Raazdar ID can be open on up to 4 more devices (a computer, a tablet). They share the ID's identity
@@ -135,7 +138,7 @@ function dropQueue(addr) { for (const x of db.queue[addr] || []) queueBytes -= x
 /** Applies a newer signed device list: unknown devices are removed, with their queues and connections. */
 function setDevList(u, id, dl) {
   if (u.dl && +dl.ts < +u.dl.ts) return false; // never roll back to an older list
-  u.dl = { ts: +dl.ts, devs: dl.devs.slice(), sig: dl.sig };
+  u.dl = { ts: +dl.ts, devs: dl.devs.slice(), sig: dl.sig, ...(dsaSigOk(dl.ds) ? { ds: dl.ds } : {}) };
   u.devs = u.devs || {};
   for (const d of Object.keys(u.devs)) if (!dl.devs.includes(d)) {
     delete u.devs[d]; dropQueue(id + "." + d);
@@ -202,7 +205,9 @@ function sendPush(id, ring) {
     const url = new URL(u.push), enc64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
     const unsigned = enc64({ typ: "JWT", alg: "ES256" }) + "." + enc64({ aud: url.origin, exp: Math.floor(now / 1000) + 12 * 3600, sub: "mailto:privacy@raazdar.app" });
     const jwt = unsigned + "." + crypto.sign("sha256", Buffer.from(unsigned), { key: vapid.key, dsaEncoding: "ieee-p1363" }).toString("base64url");
-    let body = null; try { if (u.pushKeys) body = pushPayload(u.pushKeys, { k: ring ? "call" : "msg" }); } catch { body = null; }
+    let inner = { k: ring ? "call" : "msg" };
+    if (u.pushK) { const iv = crypto.randomBytes(12), c = crypto.createCipheriv("aes-256-gcm", unb64(u.pushK), iv); c.setAAD(Buffer.from("rz-push1")); inner = { x: Buffer.concat([iv, c.update(Buffer.from(JSON.stringify(inner).padEnd(16))), c.final(), c.getAuthTag()]).toString("base64") }; } // quantum-safe inner layer
+    let body = null; try { if (u.pushKeys) body = pushPayload(u.pushKeys, inner); } catch { body = null; }
     const headers = { TTL: ring ? "60" : "86400", Urgency: "high", "Content-Length": body ? body.length : 0, Authorization: `vapid t=${jwt}, k=${vapid.pub}` };
     if (body) { headers["Content-Encoding"] = "aes128gcm"; headers["Content-Type"] = "application/octet-stream"; }
     const req = https.request(url, { method: "POST", timeout: 10000, headers }, (res) => {
@@ -429,10 +434,17 @@ function secLogsText() {
 }
 const passText = (p) => `rzpass1|${p.id}|${p.tier}|${p.exp}|${p.seats || 0}|${p.org || ""}`;
 const seatText = (c) => `rzseat1|${c.org}|${c.id}|${c.seat}|${c.cid}|${c.exp}`;
-async function signPass(p) { return { ...p, sig: b64(await subtle.sign(SIG, licKey, new TextEncoder().encode(passText(p)))) }; }
+// Passes are checked only by this server, so since 7.13 they also carry a keyed hash (HMAC-SHA-384 with a server
+// secret). Symmetric keys aren't weakened by quantum computers, so a pass can't be forged even if P-384 falls.
+// Passes made before 7.13 are accepted without it until PASS_MAC_FROM, and swapped for one with it when shown.
+const PASS_MAC_FROM = Date.parse("2027-06-01");
+const passMac = (p) => crypto.createHmac("sha384", Buffer.from(plans.mac, "base64")).update("rzpass-mac|" + passText({ ...p, exp: +p.exp })).digest("base64");
+async function signPass(p) { const q = { ...p, sig: b64(await subtle.sign(SIG, licKey, new TextEncoder().encode(passText(p)))) }; q.mac = passMac(q); return q; }
 async function passOk(p) {
   if (!p || typeof p !== "object" || !validId(p.id) || !["plus", "work"].includes(p.tier) || !Number.isFinite(+p.exp) || typeof p.sig !== "string") return false;
   if (p.org !== undefined && (typeof p.org !== "string" || unb64(p.org).length !== RAW_LEN)) return false;
+  if (typeof p.mac === "string") { const a = Buffer.from(p.mac, "base64"), b = Buffer.from(passMac(p), "base64"); if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false; }
+  else if (Date.now() >= PASS_MAC_FROM) return false;
   try { return await subtle.verify(SIG, plans.pub, unb64(p.sig), new TextEncoder().encode(passText({ ...p, exp: +p.exp }))); } catch { return false; }
 }
 const orgIdOf = (orgPub) => createHash("sha256").update(unb64(orgPub)).digest("hex").slice(0, 20);
@@ -681,7 +693,7 @@ const server = http.createServer(async (req, res) => {
       savePlans(); return sendJson(res, 200, { vid, next: Date.now() + every * LEG_DAY });
     }
     if (req.method === "POST" && url.pathname === "/api/register") {
-      const { sign, ecdh, sig, spk, pow, consent, invite, ikem, isig } = await readBody(req, 16384);
+      const { sign, ecdh, sig, spk, pow, consent, invite, ikem, isig, dsa, dsig } = await readBody(req, 40960);
       await plansReady;
       const signRaw = unb64(sign), ecdhRaw = unb64(ecdh);
       if (signRaw.length !== RAW_LEN || ecdhRaw.length !== RAW_LEN) return sendJson(res, 400, { error: "bad request" });
@@ -702,6 +714,8 @@ const server = http.createServer(async (req, res) => {
       const rec = consent && typeof consent.v === "string" && /^[\w.-]{1,20}$/.test(consent.v) && Number.isFinite(+consent.ts) ? { v: consent.v, ts: +consent.ts } : undefined;
       // long-term ML-KEM-1024 identity key (7.12), signed by the identity key: used for letters that must open months later
       const ik = typeof ikem === "string" && typeof isig === "string" && unb64(ikem).length === KEM2_LEN && (await verify(signRaw, isig, concat(new TextEncoder().encode("rzikem1|"), unb64(ikem)))) ? { ikem, isig } : {};
+      // post-quantum identity signing key (ML-DSA-87, 7.13), vouched for by the classic identity key
+      if (typeof dsa === "string" && typeof dsig === "string" && unb64(dsa).length === DSA_PK_LEN && (await verify(signRaw, dsig, concat(new TextEncoder().encode("rzdsa1|"), unb64(dsa))))) Object.assign(ik, { dsa, dsig });
       if (!u) { db.users[id] = { sign, ecdh, sig, spk: pubSpk(spk), ...ik, ...(rec ? { consent: rec } : {}) }; if (plans) { dayRec().ids++; dailyDirty = true; } }
       else if (u.sign === sign) { u.ecdh = ecdh; u.sig = sig; u.spk = pubSpk(spk); Object.assign(u, ik); if (rec) u.consent = rec; }
       if (inv) { inv[1].used = Date.now(); if (inv[1].role === "staff") db.users[id].staff = true; memberAdd(id, inv[1].role === "staff"); savePlans(); save(); }
@@ -710,7 +724,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { id });
     }
     if (req.method === "POST" && url.pathname === "/api/device") { // a linked device registers its own prekey
-      const { sign, ecdh, sig, pow, dl, dev, spk } = await readBody(req, 16384);
+      const { sign, ecdh, sig, pow, dl, dev, spk } = await readBody(req, 40960);
       const signRaw = unb64(sign), ecdhRaw = unb64(ecdh);
       if (signRaw.length !== RAW_LEN || ecdhRaw.length !== RAW_LEN || typeof dev !== "string" || !DEV_RE.test(dev)) return sendJson(res, 400, { error: "bad request" });
       if (!(await verify(signRaw, sig, ecdhRaw)) || !(await devSpkOk(signRaw, spk, dev))) return sendJson(res, 400, { error: "bad request" });
@@ -1120,7 +1134,7 @@ const server = http.createServer(async (req, res) => {
       if (!u) return sendJson(res, 404, { error: "not found" });
       const devs = {};
       if (u.dl) for (const d of u.dl.devs) if (u.devs && u.devs[d] && u.devs[d].spk) devs[d] = u.devs[d].spk;
-      return sendJson(res, 200, { id, sign: u.sign, ecdh: u.ecdh, sig: u.sig, spk: u.spk || null, ...(u.ikem ? { ikem: u.ikem, isig: u.isig } : {}), ...(u.dl ? { dl: u.dl, devs } : {}), ...(u.staff ? { staff: true } : {}) });
+      return sendJson(res, 200, { id, sign: u.sign, ecdh: u.ecdh, sig: u.sig, spk: u.spk || null, ...(u.ikem ? { ikem: u.ikem, isig: u.isig } : {}), ...(u.dsa ? { dsa: u.dsa, dsig: u.dsig } : {}), ...(u.dl ? { dl: u.dl, devs } : {}), ...(u.staff ? { staff: true } : {}) });
     }
     // Panic. POST /wipe tells the browser to delete EVERYTHING this site stored (storage, cache, cookies,
     // service workers). It needs a custom header, which other websites cannot send (VAPT fix H14), so a
@@ -1173,17 +1187,39 @@ const online = new Map();
 const deliver = (id, obj) => { const s = JSON.stringify(obj); for (const ws of online.get(id) || []) if (ws.readyState === 1) ws.send(s); };
 const randomId = () => b64(webcrypto.getRandomValues(new Uint8Array(32)));
 
+// ---------- post-quantum channel inside the connection (7.13) ----------
+// Browsers can only use ML-KEM-768 in HTTPS today. So every app connection also sets up its own channel with a
+// fresh ML-KEM-1024 key made for that connection only (NSA CNSA 2.0 level): after one exchange, every frame in
+// both directions is AES-256-GCM encrypted with keys only this connection has, numbered so nothing can be
+// replayed or reordered. It protects what HTTPS protects (which ID you are, who your messages are for, when),
+// at the 1024 level, even against someone recording traffic for a future quantum computer. Older apps skip it.
+let KEMSRV = null;
+import("@noble/post-quantum/ml-kem.js").then((m) => { KEMSRV = m.ml_kem1024; }).catch(() => {});
+const tunIv = (n) => { const b = Buffer.alloc(12); b.writeBigUInt64BE(n, 4); return b; };
+function tunnelUp(ws, ctB64) {
+  const ct = unb64(String(ctB64 || "")); if (ct.length !== 1568 || !ws.kemSk) return false;
+  const ss = KEMSRV.decapsulate(ct, ws.kemSk); ws.kemSk.fill(0); ws.kemSk = null;
+  const salt = Buffer.from(ws.nonce), kr = Buffer.from(crypto.hkdfSync("sha384", ss, salt, "rz-ws1 c2s", 32)), ks = Buffer.from(crypto.hkdfSync("sha384", ss, salt, "rz-ws1 s2c", 32)); ss.fill(0);
+  let cr = 0n, cs = 0n; const raw = ws.send.bind(ws);
+  ws.tunOpen = (buf) => { const n = cr++, d = crypto.createDecipheriv("aes-256-gcm", kr, tunIv(n)); d.setAuthTag(buf.subarray(buf.length - 16)); return Buffer.concat([d.update(buf.subarray(0, buf.length - 16)), d.final()]).toString("utf8"); };
+  ws.send = (str) => { const n = cs++, c = crypto.createCipheriv("aes-256-gcm", ks, tunIv(n)); raw(Buffer.concat([c.update(Buffer.from(String(str), "utf8")), c.final(), c.getAuthTag()])); };
+  ws.tun = true; return true;
+}
 wss.on("connection", (ws) => {
   ws.nonce = randomId(); ws.uid = null; ws.bucket = { t: Date.now(), n: 0 }; ws.last = Date.now();
-  ws.send(JSON.stringify({ t: "challenge", nonce: ws.nonce }));
+  let pk = null; if (KEMSRV) { try { const kp = KEMSRV.keygen(); ws.kemSk = kp.secretKey; pk = b64(kp.publicKey); } catch {} }
+  ws.send(JSON.stringify({ t: "challenge", nonce: ws.nonce, ...(pk ? { pk } : {}) }));
 
-  ws.on("message", async (raw) => { try { await onFrame(ws, raw); } catch { /* never let one bad frame take the server down (VAPT fix W09) */ } });
-  async function onFrame(ws, raw) {
+  ws.on("message", async (raw, isBinary) => { try { await onFrame(ws, raw, isBinary); } catch { /* never let one bad frame take the server down (VAPT fix W09) */ } });
+  async function onFrame(ws, raw, isBinary) {
     const now = Date.now(); ws.last = now;
     if (now - ws.bucket.t > 5000) ws.bucket = { t: now, n: 0 };
     if (++ws.bucket.n > 40) return; // flood: silently drop
+    if (ws.tun) { if (!isBinary) return; try { raw = ws.tunOpen(raw); } catch { return ws.close(); } } // inside the channel only sealed frames count
+    else if (isBinary) return;
     let m; try { m = JSON.parse(raw); } catch { return; }
     if (!m || typeof m !== "object" || Array.isArray(m)) return;
+    if (m.t === "pq") { if (!ws.tun && !ws.uid && KEMSRV) { try { if (!tunnelUp(ws, m.ct)) ws.close(); } catch { ws.close(); } } return; }
 
     if (m.t === "auth") {
       const id = String(m.id || "").toUpperCase();
@@ -1260,6 +1296,7 @@ wss.on("connection", (ws) => {
         u.push = String(m.endpoint);
         const k = m.keys || {};
         if (typeof k.p256dh === "string" && typeof k.auth === "string" && k.p256dh.length < 120 && k.auth.length < 40) u.pushKeys = { p256dh: k.p256dh, auth: k.auth }; else delete u.pushKeys;
+        if (typeof m.pk === "string" && unb64(m.pk).length === 32) u.pushK = m.pk; else delete u.pushK; // inner AES-256 key (7.13)
       }
       save(); return;
     }
@@ -1287,6 +1324,8 @@ wss.on("connection", (ws) => {
       await plansReady;
       const r = await planFor(ws, m).catch(() => ({ tier: "free" }));
       ws.tier = r.tier; ws.org = r.org;
+      // a pass from before 7.13 that is still good: hand back the same pass with its keyed hash added
+      if (r.tier !== "free" && m.pass && typeof m.pass.mac !== "string") { const { id, tier, exp, seats, org } = m.pass; r.upgraded = await signPass({ id, tier, exp: +exp, ...(seats !== undefined ? { seats } : {}), ...(org !== undefined ? { org } : {}) }); }
       return ws.send(JSON.stringify({ t: "plan", ...r }));
     }
     if (m.t === "redeem") { // turn a voucher code into a pass for this ID
@@ -1296,6 +1335,8 @@ wss.on("connection", (ws) => {
       const v = readCode(m.code);
       if (!v) { f.n++; redeemFails.set(ws.uid, f); return ws.send(JSON.stringify({ t: "redeemed", error: "That code isn't valid. Check it and try again" })); }
       const sk = v.spent;
+      // blind Plus codes rest on P-384 maths; whatever happens to that, codes can never be redeemed beyond the number paid for
+      if (v.blind && (plans.redeemed[`plus-${v.months}m`] || 0) >= (plans.issued[`plus-${v.months}m`] || 0)) return ws.send(JSON.stringify({ t: "redeemed", error: "This code can't be checked right now. Write to us and we'll sort it out" }));
       if (plans.spentSet.has(sk)) return ws.send(JSON.stringify({ t: "redeemed", error: "This code has already been used" }));
       const su = Object.values(plans.setups || {}).find((x) => x.spent === sk); // a firm setup link stops working when it expires
       if (su && now > su.exp) return ws.send(JSON.stringify({ t: "redeemed", error: "This setup link has expired. Ask Raazdar for a new one" }));

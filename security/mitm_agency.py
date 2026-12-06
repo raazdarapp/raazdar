@@ -29,6 +29,10 @@ async def wire(page, name):
         srv = ws.connect_to_server()
         def up(m): LOG.append((name, "up", m if isinstance(m, str) else "")); srv.send(m)
         def down(m):
+            # The agency runs the server, so it would see inside the 7.13 post-quantum connection channel anyway
+            # (that channel protects against network eavesdroppers, not the server). Model that by not offering it.
+            if isinstance(m, str) and m.startswith('{"t":"challenge"'):
+                j = json.loads(m); j.pop("pk", None); m = json.dumps(j, separators=(",", ":"))
             if isinstance(m, str) and m.startswith('{"t":"msg"'):
                 ROUTE[name] = ws; LAST[name] = m
                 if TAMPER.get(name) == "flip":
