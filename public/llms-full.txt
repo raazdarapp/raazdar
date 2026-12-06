@@ -14,7 +14,7 @@ Raazdar is a private messenger made in India that needs no phone number, no emai
  Download the app 
  Open in browser 
 
- Dec 2026: the US asked everyone to move to post-quantum encryption. Raazdar already has, for chats and now calls 
+ Dec 2026: the US asked everyone to move to post-quantum encryption. Raazdar's chats, calls and backups already use the NSA's CNSA 2.0 algorithms 
 
 Running a law firm, CA practice or clinic? We'll make your office confidential in 48 hours 
 
@@ -398,6 +398,9 @@ A plain-language tour of what protects you, and an honest list of what can't.
 ## Post-quantum, start to finish 
 Every message envelope, and a post-quantum ratchet that refreshes your keys about every hour, also use ML-KEM. Each conversation starts with ML-KEM-1024 (the NIST post-quantum standard at its strongest level) combined with P-384 elliptic-curve Diffie-Hellman. An attacker would have to break both. Raazdar and the quantum threat 
 
+## Post-quantum identities 
+Every account has an ML-DSA-87 key (the NSA's CNSA 2.0 signature) next to its classic one. It signs your prekeys, your linked computers and the start of every conversation, and your contacts' apps pin it, so a swapped key is caught. 
+
 ## Post-quantum calls 
 Every audio and video frame is encrypted a second time (AES-256-GCM) with a fresh key made for that call, which travels inside your post-quantum chat. Recorded calls stay locked even if the standard call encryption is broken one day. 
 
@@ -622,6 +625,13 @@ Checked against each company's own documents on 5 December 2026.
  Not yet* 
  No 
 
+ Post-quantum identity signatures 
+ Yes (2026) 
+ No, classic* 
+ No, classic* 
+ No 
+ No 
+
  Post-quantum calls 
  Yes Not published Not published 
  Not yet* 
@@ -640,7 +650,7 @@ Checked against each company's own documents on 5 December 2026.
  No 
  No 
 
-* WhatsApp's own encryption overview (version 10, 30 October 2026) describes only classic key exchange; Meta has said post-quantum protection is being rolled out. “Not published” means the maker hasn't documented post-quantum protection for calls. Sources: Signal , Apple , WhatsApp , Telegram , US joint statement , Cloudflare . 
+* WhatsApp's own encryption overview (version 10, 30 October 2026) describes only classic key exchange; Meta has said post-quantum protection is being rolled out. “Not published” means the maker hasn't documented post-quantum protection for calls. Signal's PQXDH specification and Apple's PQ3 description both say authentication still relies on classic elliptic curves; both argue this is fine because a signature can't be broken later from a recording, and we agree it's the less urgent part, but Raazdar does both. Sources: Signal , Apple , WhatsApp , Telegram , US joint statement , Cloudflare . 
 
 ## What we won't tell you 
 
@@ -807,9 +817,11 @@ For law firms, CA firms, clinics and offices. We set up a private messenger your
 
  Phone and office computer Each colleague can use the same ID on their phone and their office computer (linked devices), and remove a device in one tap 
 
- An admin dashboard A full-screen dashboard on the office computer: people, join links and approvals, office rules, access history (CSV) and records. It runs on your own device, so even the dashboard can't be used by Raazdar to see your firm 
+ An admin dashboard A dashboard on the office computer that opens in its own window, next to your chats: people, join links and approvals, office rules, access history (CSV) and records. It runs on your own device, so even the dashboard can't be used by Raazdar to see your firm 
 
  More than one manager Several admins; usage report and staff directory export 
+
+ Encryption you can name in a client contract The algorithms in the US NSA's CNSA 2.0 suite: ML-KEM-1024 and ML-DSA-87 (post-quantum, each combined with P-384), AES-256 and SHA-384, with every key listed openly . A client file recorded today can't be opened by a future quantum computer 
 
  Proof for clients and auditors A signed confidentiality record : safeguards, office rules, who had access and when access ended. Anyone can check it is genuine in the app 
 
@@ -1106,7 +1118,8 @@ Most messengers still tie your account to a phone number, and some now offer num
 Yes. On Android, install the app (or use the browser). On iPhone, open Raazdar in Safari and add it to your Home Screen today; the iPhone app, with Face ID unlock, is on its way to the App Store. Until then, allow the microphone and camera once for raazdar.app in Safari ( aA → Website Settings → Allow ), or Safari asks on every call. It also works on any computer. See Download . What does the panic button do? 
 Holding the lock button for two seconds (or typing your duress passcode) erases your keys, chats and settings from this device instantly. It cannot be undone. 
 If Remote erase is on, Raazdar also sends your contacts' Raazdar apps an encrypted instruction to delete your conversations. Their app carries it out the next time it is online. No app can undo a screenshot, a photo of the screen or a file someone already saved outside Raazdar, so for very sensitive chats also use disappearing messages and view-once photos. Does Raazdar need a VPN? 
-No. Your messages are already end-to-end encrypted, and calls already hide your IP address from the other person. A VPN only moves the question of who sees your IP address to the VPN company, and VPN companies serving India must keep users' names and IP addresses for five years under CERT-In's 2022 directions. If you need to hide your IP address, turn on You → Security → Hide my IP (Tor) in the Android app, or use our Tor (.onion) address in a browser: Tor hides your IP address from everyone, including us, and keeps no records. Can I use Raazdar on my computer as well as my phone? 
+No. Your messages are already end-to-end encrypted, and calls already hide your IP address from the other person. A VPN only moves the question of who sees your IP address to the VPN company, and VPN companies serving India must keep users' names and IP addresses for five years under CERT-In's 2022 directions. If you need to hide your IP address, turn on You → Security → Hide my IP (Tor) in the Android app, or use our Tor (.onion) address in a browser: Tor hides your IP address from everyone, including us, and keeps no records. Do I have to type my passcode every time I refresh the page? 
+No. In a browser, Raazdar stays unlocked across a refresh (or an update) until your auto-lock time has passed. Closing the tab, pressing Lock, auto-lock, sign-out and panic always ask for the passcode again. Change the time or switch this off in You → Unlock & auto-lock . Can I use Raazdar on my computer as well as my phone? 
 Yes. On your phone open You → Linked devices → Link a new device , then scan the QR code with the computer's camera or open the one-time link there (or choose “Restore from encrypted backup” and paste it) and enter your passcode. You can link up to 4 devices. Each device gets its own keys and every message is sealed separately for each one, end to end. Your ID and safety number stay the same. Remove a device from the same screen at any time, and it erases itself. What does “Hide my IP” do? 
 It runs Tor inside the Android app and sends all of Raazdar's traffic through it, so our server and anyone watching your Wi-Fi can't see your IP address or location. It is safe by design: until Tor has connected, the app sends nothing at all, so nothing slips out directly. Messages get a second or two slower. Calls can't travel through Tor, so when you start a call the app asks to switch Hide my IP off for that call only and turns it back on when the call ends. Even then, the other person never sees your IP address: every call goes through our relay. Is it safe to use Raazdar on public Wi-Fi? 
 Yes, for what you say. On café, airport or hotel Wi-Fi, the network owner can only see that you connect to raazdar.app, not your messages, contacts or calls. Even someone controlling the network can't read or change messages: we test exactly this attack, and your safety number would expose any interference. 
