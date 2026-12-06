@@ -339,3 +339,6 @@ input.secret-in { -webkit-text-security: disc; text-security: disc; font-family:
 input.secret-in.shown { -webkit-text-security: none; text-security: none; }
 .dl-other { margin-top: 14px; line-height: 1.7; }
 .status td:last-child { font-weight: 600; }
+.aft { display: none; }
+.fnd-over .fnd { display: none; }
+.fnd-over .aft { display: inline; }

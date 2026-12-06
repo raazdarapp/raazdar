@@ -192,3 +192,8 @@ document.addEventListener("DOMContentLoaded", function () {
   }
   check(); setInterval(check, 60000);
 });
+
+// Work founding price: shown until 31 March 2027 (India time), then the regular price
+(function () {
+  if (Date.now() > Date.parse("2027-03-31T23:59:59+05:30")) document.documentElement.classList.add("fnd-over");
+})();

@@ -501,7 +501,7 @@ function alert(title, msg, { prio = 3, tag = "bell", key = "", every = 0 } = {})
 }
 
 // ---- reports & grievances inbox (IT Rules 2021: acknowledge in 24 h, resolve in 15 days) ----
-const REPORT_CATS = { abuse: "Abuse or harassment", child: "Child safety", scam: "Scam or fraud", privacy: "Privacy or data request (DPDP)", security: "Security vulnerability", payment: "Payment or refund", other: "Something else" };
+const REPORT_CATS = { abuse: "Abuse or harassment", child: "Child safety", scam: "Scam or fraud", privacy: "Privacy or data request (DPDP)", security: "Security vulnerability", payment: "Payment or refund", bug: "Something isn't working", other: "Something else" };
 // ---- Private server (invite-only), for families and firms running their own Raazdar ----
 // When on, a NEW ID can only sign up with a one-time invite code made in the owner panel. The server keeps only
 // a hash of each code, the owner's own label ("Ravi, CFO") and whether it was used: never which ID used it.
@@ -549,7 +549,14 @@ function reportsPrune() { const r = plans.reports || {}, cut = Date.now() - 180 
 // page (no payment scripts on our site), comes back to /paid, and gets a voucher code on screen. We keep
 // "payment reference -> code" for 7 days only, so a refresh shows the same code; it is never linked to an ID.
 const RZP = { id: process.env.RAZORPAY_KEY_ID || "", secret: process.env.RAZORPAY_KEY_SECRET || "" };
-const PRICE = { "plus-1": +process.env.PRICE_PLUS_1 || 79, "plus-12": +process.env.PRICE_PLUS_12 || 699, "work-1": +process.env.PRICE_WORK_1 || 249, "work-12": +process.env.PRICE_WORK_12 || 2399 };
+const PRICE_BASE = { "plus-1": +process.env.PRICE_PLUS_1 || 79, "plus-12": +process.env.PRICE_PLUS_12 || 699, "work-1": +process.env.PRICE_WORK_1 || 249, "work-12": +process.env.PRICE_WORK_12 || 2399 };
+// Founding offer for firms (Work): a lower price until FOUNDING_UNTIL (default 31 March 2027). Firms that buy
+// at the founding price keep it on renewal: the owner issues their renewal at that price from the owner panel.
+const FOUNDING_UNTIL = Date.parse((process.env.FOUNDING_UNTIL || "2027-03-31") + "T23:59:59+05:30") || 0;
+const FOUNDING = { "work-1": +process.env.PRICE_WORK_F1 || 199, "work-12": +process.env.PRICE_WORK_F12 || 1899 };
+const PRICE = {};
+const refreshPrice = () => Object.assign(PRICE, PRICE_BASE, Date.now() <= FOUNDING_UNTIL ? FOUNDING : {});
+refreshPrice(); setInterval(refreshPrice, 3600e3).unref();
 const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const payRefs = new Map(); // ref -> {plan, seats, t}
 function rzp(method, pathName, body) {

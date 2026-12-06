@@ -18,7 +18,7 @@
 // although Tor already encrypts and authenticates .onion connections. There we use our bundled,
 // audited implementation (pq.js), which is byte-for-byte compatible with the browser's own.
 const IS_ONION = /\.onion$/i.test(location.hostname);
-const APP_VER = "Raazdar 7.14.0"; // the one place the version lives (server, update script and error screen read it); bump sw.js cache too
+const APP_VER = "Raazdar 7.14.1"; // the one place the version lives (server, update script and error screen read it); bump sw.js cache too
 const BUILTIN_CRYPTO = !crypto.subtle && IS_ONION && !!(self.PQ && self.PQ.subtle);
 const subtle = crypto.subtle || (BUILTIN_CRYPTO ? self.PQ.subtle : undefined);
 const $ = (s) => document.querySelector(s);
@@ -1161,6 +1161,7 @@ const IC = { // small line icons
   chat: '<svg viewBox="0 0 24 24"><path d="M4 18.5V7a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3H8.5z"/></svg>',
   read: '<svg viewBox="0 0 24 24"><path d="m3 12.5 4.5 4.5L17 7.5M11.5 16l1 1L22 7.5"/></svg>',
   timer: '<svg viewBox="0 0 24 24"><circle cx="12" cy="13" r="7.5"/><path d="M12 9v4l2.5 2M9.5 2.5h5"/></svg>',
+  bug: '<svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="13" rx="5"/><path d="M9 7a3 3 0 0 1 6 0M12 11v9M3 13h4M17 13h4M4 7.5l3 2M20 7.5l-3 2M4 19l3-2M20 19l-3-2"/></svg>',
 };
 const rowItem = (icon, label, sub, attrs = "", cls = "") =>
   `<button class="row-item menu-item ${cls}" ${attrs}><span class="ri">${IC[icon] || ""}</span><span class="rt">${label}${sub ? `<span class="rs">${sub}</span>` : ""}</span>${cls.includes("danger") ? "" : IC.chev}</button>`;
@@ -1749,6 +1750,43 @@ function menu(title, sub, items) {
 function closeModal() { $("#modal").classList.add("hidden", "tall"); $("#modal").classList.remove("tall", "over-call"); $("#modal-body").innerHTML = ""; }
 $("#modal").addEventListener("click", (e) => { if (e.target.id === "modal" && Date.now() - (+$("#modal").dataset.t || 0) > 600) closeModal(); }); // Android turns the finger lift after a long-press into a tap: don't let it close the menu it just opened
 let toastT;
+// ---- when something breaks (7.14.1) ----
+// A bug inside the app used to fail silently (the button just did nothing). Now the person is told, and the
+// last few errors are kept IN MEMORY ONLY (never saved, never sent) so they can choose to include them in
+// "Report a problem". They contain the error text and code line, never messages or keys.
+const ERRS = []; let errToastAt = 0;
+function noteErr(msg, where) {
+  ERRS.push({ t: new Date().toISOString().slice(11, 19), m: String(msg || "error").replace(/[A-Za-z0-9+/=_-]{40,}/g, "…").slice(0, 160), w: String(where || "").slice(0, 60) });
+  if (ERRS.length > 10) ERRS.shift();
+}
+window.addEventListener("error", (e) => {
+  const f = String(e.filename || ""); if (!/\/(app|pq|pq2|qr|callshield|rzvoprf)\.js/.test(f) || /ResizeObserver/.test(e.message || "")) return;
+  noteErr(e.message, f.split("/").pop() + ":" + e.lineno);
+  if (Date.now() - errToastAt > 15000 && $("#toast")) { errToastAt = Date.now(); toast("That didn't work. Please try again"); }
+});
+window.addEventListener("unhandledrejection", (e) => { const r = e.reason; if (r && r.name === "AbortError") return; noteErr((r && (r.message || r.name)) || r, "async"); });
+function problemDialog() {
+  modal("Report a problem", `<p class="small">Tell us what went wrong. This goes to our team without your Raazdar ID or your messages.</p>
+    <textarea id="pb-what" rows="4" placeholder="What did you do, and what happened?"></textarea>
+    <label class="opt"><input type="checkbox" id="pb-tech" ${ERRS.length ? "checked" : ""} /> Include technical details (app version, device type${ERRS.length ? `, the last ${ERRS.length} error${ERRS.length > 1 ? "s" : ""}` : ""})</label>
+    <details class="small muted"><summary>What's included</summary><pre id="pb-pre" class="small"></pre></details>`,
+    [["Send", async () => {
+      const what = $("#pb-what").value.trim(); if (what.length < 10) { toast("Please tell us a little more"); return true; }
+      const text = what + ($("#pb-tech").checked ? "\n\n--- technical ---\n" + techInfo() : "");
+      try {
+        const r = await fetch(BASE() + "/api/report", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cat: "bug", text: text.slice(0, 6000), src: "app" }) });
+        const j = await r.json().catch(() => ({})); if (!r.ok || !j.ticket) throw new Error(j.error || "Couldn't send");
+        modal("Thank you ✓", `<p>Ticket <b>${esc(j.ticket)}</b>. We reply within 24 hours.</p><p class="small">Check progress at raazdar.app/report with this private key:</p><textarea class="keybox" rows="2" readonly>${esc(j.token)}</textarea>`, [["Copy", () => { copy(j.ticket + " " + j.token, "Copied"); return true; }, "primary"], ["Close", () => {}]]);
+        return true;
+      } catch { copy(text, "Couldn't reach us. The report is copied: paste it in an email to privacy@raazdar.app"); }
+    }, "primary"], ["Cancel", () => {}]]);
+  const pre = $("#pb-pre"); if (pre) pre.textContent = techInfo();
+}
+function techInfo() {
+  const ua = navigator.userAgent, dev = /Android/.test(ua) ? "Android" : /iP(hone|ad)/.test(ua) ? "iPhone/iPad" : /Mac/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : /Linux/.test(ua) ? "Linux" : "other";
+  const br = /Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "other";
+  return [APP_VER, `${dev} · ${br}${typeof NATIVE !== "undefined" && NATIVE ? " · app" : " · web"}${typeof IS_ONION !== "undefined" && IS_ONION ? " · Tor" : ""}`, `online: ${navigator.onLine ? "yes" : "no"} · server: ${typeof ready !== "undefined" && ready ? "connected" : "not connected"}`, ...ERRS.map((e) => `${e.t} ${e.w} ${e.m}`)].join("\n");
+}
 function toast(t) { const el = $("#toast"); el.textContent = t; el.classList.remove("hidden"); clearTimeout(toastT); toastT = setTimeout(() => el.classList.add("hidden"), 2600); }
 async function copy(text, msg = "Copied") {
   try { await navigator.clipboard.writeText(text); return toast(msg); } catch {}
@@ -5325,9 +5363,11 @@ function helpDialog() {
   modal("Help and feedback", `<div class="card">
     ${rowItem("info", "Questions & answers", "raazdar.app/faq", 'data-h="/faq"')}
     ${rowItem("shield", "Security & how it works", "raazdar.app/security", 'data-h="/security"')}
+    ${rowItem("bug", "Report a problem", "Something isn't working? Tell us", 'id="h-problem"')}
     ${rowItem("user", "Contact us / grievances", "Privacy requests, abuse reports, help", 'data-h="/contact"')}
     ${rowItem("star", "What's new", "Release notes", 'data-h="/changelog"')}</div>`, [["Close", () => {}]]);
   document.querySelectorAll("[data-h]").forEach((b) => (b.onclick = () => openExternal("https://raazdar.app" + b.dataset.h)));
+  const pb = $("#h-problem"); if (pb) pb.onclick = problemDialog;
 }
 // ---------------- wiring ----------------
 document.querySelectorAll(".tab").forEach((b) => b.onclick = () => setTab(b.dataset.tab));

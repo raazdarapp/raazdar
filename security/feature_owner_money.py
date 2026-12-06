@@ -1,4 +1,8 @@
 import asyncio, hmac, hashlib, re, json, urllib.request, subprocess, time
+import time as _t
+FOUNDING = _t.time() < _t.mktime((2027,3,31,23,59,59,0,0,-1))  # Work founding price until 31 March 2027
+W12 = 1899 if FOUNDING else 2399
+TOT, WORDS = ("11,204.10", "Eleven Thousand Two Hundred Four and Ten Paise") if FOUNDING else ("14,154.10", "Fourteen Thousand One Hundred Fifty Four and Ten Paise")
 from playwright.async_api import async_playwright
 L="http://localhost:3999"; SECRET=b"testsecret"; KEYF="/tmp/rzstate/admin.key"
 R=[]
@@ -20,16 +24,16 @@ async def main():
     pg=await b.new_page(viewport={"width":1440,"height":1000}); errs=[]; pg.on("pageerror",lambda e: errs.append(str(e)))
     await pg.goto(L+"/admin"); await pg.fill("#key",open(KEYF).read().strip()); await pg.click("#go"); await pg.wait_for_selector("#shell:not(.hidden)")
     await pg.click("[data-v=money]"); await pg.wait_for_timeout(800)
-    led=await pg.inner_text("#ledger"); rep("Razorpay" in led and "₹7197" in led.replace(",",""),"Online payments appear in the ledger automatically (Work 12 months × 3 seats = ₹7,197)", led.split("\n")[0][:80])
+    led=await pg.inner_text("#ledger"); rep("Razorpay" in led and f"₹{3*W12}" in led.replace(",",""),f"Online payments appear in the ledger automatically (Work 12 months × 3 seats = ₹{3*W12})", led.split("\n")[0][:80])
     # record + invoice
     await pg.select_option("#rplan","work-12"); await pg.fill("#rn","5"); await pg.wait_for_timeout(100)
-    rep(await pg.input_value("#ramt")=="11995","Amount is suggested from the price list (5 × ₹2,399)")
+    rep(await pg.input_value("#ramt")==str(5*W12),f"Amount is suggested from the price list (5 × ₹{W12})")
     await pg.check("#rinv"); await pg.fill("#ibuyer","Sharma & Associates"); await pg.fill("#iaddr","Ludhiana"); await pg.check("#igst"); await pg.fill("#isgst","03ABCDE1234F1Z5")
     await pg.evaluate("window.print=()=>{window.__printed=true}")
     await pg.click("#record"); await pg.wait_for_timeout(800)
     inv=await pg.inner_text("#invoice")
-    rep("Tax Invoice" in inv and "RZD/" in inv and "CGST @ 9%" in inv and "14,154.10" in inv,"Numbered GST invoice (CGST+SGST in Punjab) with total ₹14,154.10")
-    rep("Fourteen Thousand One Hundred Fifty Four and Ten Paise" in inv,"Amount in words")
+    rep("Tax Invoice" in inv and "RZD/" in inv and "CGST @ 9%" in inv and TOT in inv,"Numbered GST invoice (CGST+SGST in Punjab) with total ₹"+TOT)
+    rep(WORDS in inv,"Amount in words")
     rep(await pg.evaluate("window.__printed===true"),"Invoice opens the print dialog (save as PDF)")
     # refund Plus order before code made
     await pg.fill("#fpid",pidP); await pg.click("#refund"); await pg.click("#cf-yes"); await pg.wait_for_timeout(700)

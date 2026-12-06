@@ -20,6 +20,9 @@ The relay server (`server.js`), the web app (`public/`), the Android app (`andro
   (server: 32 checks, client: 11 checks) with before/after results published in that folder.
 - **Formal model:** `security/proverif/raazdar-handshake.pv` (ProVerif) checks secrecy, forward secrecy and
   authentication of the session start. Run: `proverif security/proverif/raazdar-handshake.pv`.
+- **Check the live site:** `bash tools/verify-web.sh` compares the web app served by raazdar.app with this
+  code, byte for byte. The Android and iPhone apps don't depend on this: their updates must carry Raazdar's
+  ECDSA and ML-DSA-87 signatures.
 - **Fuzzing:** `security/fuzz_server.py` throws malformed and hostile frames at every server message type.
 - **Independent third-party audit:** not yet done. Scope: `security/AUDIT-SCOPE.md`. When it is done, the full
   report will be published here.

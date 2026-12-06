@@ -77,6 +77,10 @@ Answer from what the app actually does (this is what's in our privacy notice):
   - **Device or other IDs** (the random Raazdar ID; not linked to a person).
   - **Photos and videos / Files and docs** (only large files, end-to-end encrypted, deleted after 7 days).
   - **Audio → Voice or sound recordings** (voice notes, end-to-end encrypted).
+  - **App info and performance → Diagnostics** (*Optional*; only when the person sends "Report a problem"
+    and leaves "Include technical details" ticked: app version, device type and the last errors).
+  - **Messages → Other in-app messages / User content** also covers abuse and problem reports the person
+    chooses to send.
 - Do **not** declare: name, email, phone, contacts, location, financial info, app activity, analytics, ads.
 - Google's guidance treats some end-to-end encrypted data differently; if their help page says you may
   leave E2E-encrypted data out, you can, but declaring it is never penalised.
@@ -86,6 +90,18 @@ Answer from what the app actually does (this is what's in our privacy notice):
 - In-app account deletion.
 - Privacy policy reachable in the app and on the website.
 - Permissions are explained when requested (microphone, camera, Bluetooth).
+
+## Child safety standards (Play Console → App content)
+Google requires social and messaging apps to declare published child-safety standards. Answer:
+- Published standards: **https://raazdar.app/child-safety**
+- In-app reporting: **Yes** (Report in every chat and group; "Child safety (urgent)" category).
+- Contact for child-safety matters: **privacy@raazdar.app** (the Grievance Officer).
+- Compliance with child-safety laws: **Yes** (reports to NCMEC / cybercrime.gov.in as the page explains).
+
+## Instant updates (JavaScript, signed)
+Play allows code that runs inside a WebView to change without a store update, as long as the app doesn't
+update its own native code. Raazdar's instant updates only replace the web app inside the WebView and
+must be signed (ECDSA + ML-DSA-87). Use them for fixes; ship new native features through Play.
 
 ## Play build differences (done)
 - The store build (`Raazdar-playstore.aab`) leaves out the "delete apps" permission Play restricts. Its panic

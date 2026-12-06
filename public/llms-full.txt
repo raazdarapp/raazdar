@@ -210,7 +210,7 @@ Raazdar is built in Ludhiana by {{COMPANY}} for anyone who needs to talk without
 
 - Security: end-to-end encrypted with post-quantum keys (ML-KEM-1024 + P-384), sealed sender, a server that keeps messages in memory only. How it works . 
 
-- Price: free; Plus ₹79/month; Work ₹249 per colleague/month for law firms, CA firms and offices. 
+- Price: free; Plus ₹79/month; Work ₹249 per colleague/month (₹199 founding price until 31 March 2027) for law firms, CA firms and offices. 
 
 - Website: raazdar.app · Source code: GitHub · Contact: privacy@raazdar.app 
 
@@ -721,9 +721,9 @@ For people who want more
  Announcement channels, 5 app colours Buy Plus · 1 year Buy Plus · 1 month 
 
 ## 🏢 Work 
- ₹249 / colleague / month 
- ₹2,399 / colleague / year 
-Just ₹200 a month · save ₹589 
+ ₹249 ₹199 ₹249 / colleague / month 
+ ₹2,399 ₹1,899 ₹2,399 / colleague / year 
+ Founding price until 31 March 2027, kept when you renew Just ₹200 a month · save ₹589 
 For law firms, CA firms, clinics, offices 
 - 
  Everything in Plus, for every colleague 
@@ -738,7 +738,9 @@ For law firms, CA firms, clinics, offices
 - 
  Signed confidentiality record (DPDP) 
 - 
- Optional: we set it up for you in 48 hours, from ₹9,999 one-time Colleagues Buy Work 
+ Free 30-day trial for up to 10 colleagues 
+- 
+ We set it up for you: free up to 10 people Colleagues Buy Work 
 
 ## Self-hosted 
  Talk to us yearly licence + setup 
@@ -767,7 +769,7 @@ Your Plus code is made on your own device and our server signs it blind, so it c
 
 ## Pricing questions 
  What's the difference between monthly and yearly? 
-Same features. Yearly costs less: Plus is ₹699 a year instead of ₹948 (12 × ₹79), and Work is ₹2,399 per colleague a year instead of ₹2,988. Neither renews automatically. Will I be charged again automatically? 
+Same features. Yearly costs less: Plus is ₹699 a year instead of ₹948 (12 × ₹79), and Work is ₹2,399 per colleague a year instead of ₹2,988 (₹1,899 instead of ₹2,388 at the founding price) . Neither renews automatically. Will I be charged again automatically? 
 No. Raazdar never auto-renews. You buy a code for 1 month or 1 year; when it ends you go back to Free unless you buy another code. Do you see my messages if I pay? 
 No. Plus and Work use exactly the same encryption as Free. Even a Work admin can't read colleagues' chats. Is paying linked to my Raazdar account? 
 No, and not just by promise. After you pay for Plus, your own browser makes a secret code and our server signs it blind : it never sees the code it signs. When you redeem it, the server can check the code is genuine but has no way to tell which payment it came from. The details . 
@@ -856,9 +858,9 @@ You don't buy an app and figure it out. You get the result: a firm whose client 
 
 - Day 7: a short check-in. Every year: a fresh record. 
 
- Price: ₹9,999 one-time setup for up to 15 people (₹19,999 up to 50), then ₹249 per colleague a month, before GST. 
- Book your setup 
- See Work pricing 
+ Price: setup is free for up to 10 people (₹4,999 up to 25, ₹9,999 up to 50). Then ₹249 per colleague a month , or the founding price of ₹199 for firms that join by 31 March 2027, kept when you renew . Before GST. First 30 days free for up to 10 colleagues. 
+ Start a free 30-day trial 
+ Book your setup See Work pricing 
 
 What we don't promise: no app can stop someone photographing a screen, and the record shows your safeguards; it is not a legal certificate. Your firm stays responsible for how it handles client data. With a setup link, Raazdar knows which Work plan went to your firm (as your GST invoice does anyway); it never sees who joins, your firm's key, or anything you say. 
 
@@ -866,7 +868,7 @@ Running a family business or family office? See Raazdar Private : your own serve
 
 ## Pricing 
 
-₹249 per colleague a month, or ₹2,399 a year (before GST, with a GST invoice). Done-for-you setup: ₹9,999 one-time for up to 15 people (₹19,999 up to 50). Self-hosting on your own server in India starts at ₹1.5 lakh a year plus setup. Full pricing . 
+₹249 per colleague a month, or ₹2,399 a year (before GST, with a GST invoice). Founding price for firms that join by 31 March 2027: ₹199 a month or ₹1,899 a year, kept when you renew. First 30 days free for up to 10 colleagues. Setup: free up to 10 people; done-for-you with training ₹4,999 up to 25, ₹9,999 up to 50. Self-hosting on your own server in India starts at ₹1.5 lakh a year plus setup. Full pricing . 
 
 ## Set it up yourself 
 
@@ -883,7 +885,8 @@ Prefer to do it yourselves? It takes 10 minutes:
 No. Admins manage people (add, remove, office rules, remote erase with consent), never content. Messages are end-to-end encrypted between colleagues. Do staff need to give their phone numbers? 
 No. Everyone joins with a random Raazdar ID, so client conversations aren't tied to a personal SIM or a Google or iCloud backup. What happens when someone leaves the firm? 
 Remove them in the admin console. Their seat stops working at once, they leave the announcement channel, and if they agreed when joining you can erase Raazdar on their phone. Is there a free trial? 
-Yes: a free 1-month Work code for up to 10 colleagues. No card, no contract. Write to us from the contact page. Is it compliant with India's DPDP Act? 
+Yes: 30 days free for up to 10 colleagues. No card, no contract. Ask for a trial code and we send it the same day. Is there a setup fee? 
+Not for firms of up to 10 people: set it up yourselves in 10 minutes, or we do it with you on a call, free. Larger firms: done-for-you setup with training and WhatsApp chat import is ₹4,999 up to 25 people and ₹9,999 up to 50. Is it compliant with India's DPDP Act? 
 Raazdar is built for the Digital Personal Data Protection Act, 2023: minimal data, clear notice and consent, a named grievance officer, and no data selling. The admin console also makes a signed confidentiality record (⋯ More → Confidentiality record) that helps show your firm takes reasonable security safeguards, as Section 8(5) of the Act requires. Your firm remains responsible for how it uses client data. What is a confidentiality record? 
 A one-click document from the Work console listing the safeguards in place, your office rules, who had access and when each person's access ended. It contains no messages and nothing about who talked to whom. It is signed with your firm's Work key, so a client or auditor can check in the Raazdar app that it is genuine and unchanged (Raazdar Work → Check a firm's record). Open it in a browser and print it to PDF.
 
@@ -1132,7 +1135,7 @@ Still, on public Wi-Fi: install Raazdar from our site or app store only (never f
 Partly. In the Android app, Raazdar can pass your already-encrypted messages phone to phone over Bluetooth when there is no internet (menu → Offline Bluetooth). Phones in between can carry messages for others but can't read them. It works over short distances (roughly the same room or building), for text messages, not calls or large files. On iPhone and computers you need an internet connection. Who can see that I use Raazdar? 
 Your internet provider can see that you use Raazdar, but never what you write or say. To hide even that, turn on Hide my IP in the Android app, or use our Tor address. See Security for the details. Is Raazdar legal to use in India? 
 Yes. Private, encrypted communication is lawful. Using Raazdar for anything illegal is not, and is prohibited by our Terms . We follow the Digital Personal Data Protection Act, 2023 and the IT Act, 2000. How do you make money without selling data? 
-From optional paid plans, never from your data. Raazdar Plus (₹79 a month or ₹699 a year) adds bigger files, group calls, scheduled messages, folders and more. Raazdar Work (₹249 per colleague a month) gives offices an admin console. Firms can also license a self-hosted server. The free app has no ads, ever. See pricing . How do my friends find me if there are no phone numbers? 
+From optional paid plans, never from your data. Raazdar Plus (₹79 a month or ₹699 a year) adds bigger files, group calls, scheduled messages, folders and more. Raazdar Work (₹249 per colleague a month ; ₹199 founding price until 31 March 2027 ) gives offices an admin console. Firms can also license a self-hosted server. The free app has no ads, ever. See pricing . How do my friends find me if there are no phone numbers? 
 You invite them. Open You → Invite a friend → Invite on WhatsApp : WhatsApp opens with a ready message and your private Raazdar link. When they tap it, they can message you straight away. You can also show them your QR code. If they have the Raazdar Android app, the link and QR code open straight in the app. The link only carries your anonymous ID. Can I bring my WhatsApp chats to Raazdar? 
 Yes. In WhatsApp, open the chat and choose ⋮ → More → Export chat (include media if you want the photos). On Android, pick Raazdar from the list. On iPhone, save the export to Files, then open Raazdar → You → Import WhatsApp chat . Your old messages and photos appear in the Raazdar chat you choose. The file is read on your phone and nothing is uploaded or sent to the other person. Can I unlock Raazdar with my fingerprint or Face ID? 
 Yes: You → Unlock & auto-lock . Your passcode is locked in the phone's secure chip and only comes out after your fingerprint or face. It never leaves the phone, and it is deleted if anyone adds a new fingerprint or face. A duress passcode still works: tap Use passcode and type it. How does the app update? Could a hacked server push a bad update? 

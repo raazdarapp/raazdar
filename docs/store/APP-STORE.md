@@ -40,6 +40,15 @@ Then tell Claude "Apple account ready" to add notifications, call ringing and In
 - **Encryption:** the app declares that it uses encryption (`ITSAppUsesNonExemptEncryption`), so App Store
   Connect asks the export questions for each build. Raazdar uses standard algorithms only.
 
+- **Minimum functionality (4.2):** Apple rejects apps that are "just a website". In the review notes, list
+  what is native: push notifications, CallKit-style ringing, Face ID unlock, encrypted local vault, Tor link.
+- **Downloaded code (2.5.2):** instant updates replace only the web app running in WebKit and are signed;
+  Apple allows interpreted code that doesn't change the app's purpose. Use them for fixes; ship new features
+  through App Store review.
+- **Payments (3.1.1):** the iPhone app neither sells nor redeems Plus codes. Adding Apple In-App Purchase later
+  costs 15% under the Small Business Program; price Plus in the app accordingly (e.g. ₹99 a month).
+- **Child safety:** link raazdar.app/child-safety in the review notes; reports go to privacy@raazdar.app.
+
 ## Store text
 Reuse the Play listing (PLAY-STORE.md) with these changes: subtitle (30 chars) "No phone number. Encrypted.",
 age rating 17+, privacy "nutrition label": *Data not linked to you*: Identifiers (random ID), User content
