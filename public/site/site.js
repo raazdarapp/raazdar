@@ -197,3 +197,15 @@ document.addEventListener("DOMContentLoaded", function () {
 (function () {
   if (Date.now() > Date.parse("2027-03-31T23:59:59+05:30")) document.documentElement.classList.add("fnd-over");
 })();
+
+// Work "Buy" form: go to the payment by a normal link, because the site's security policy blocks
+// form submissions (form-action 'none') and that would leave the button doing nothing.
+function wireBuy() { document.querySelectorAll("form.buy-form").forEach(function (f) {
+  f.addEventListener("submit", function (e) {
+    e.preventDefault();
+    var seats = Math.max(1, Math.min(500, Math.floor(+(f.querySelector("[name=seats]") || {}).value || 1)));
+    var plan = (f.querySelector("[name=plan]") || {}).value || "work-12";
+    location.href = "/buy?plan=" + encodeURIComponent(plan) + "&seats=" + seats;
+  });
+}); }
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", wireBuy); else wireBuy();
