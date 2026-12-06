@@ -513,7 +513,7 @@ Plain answers to "what if…", including the cases where no app can help.
 
  Proving an ID is genuine ECDSA P-384 + ML-DSA-87 on prekeys, device lists and the start of every conversation; pinned once seen Yes 
 
- App updates ECDSA P-256 + ML-DSA-87 co-signature, checked by the installed app before anything is installed Yes, once the update key is set up 
+ App updates ECDSA P-256 + ML-DSA-87 co-signature, checked by the installed app before anything is installed Yes (since 7.14.0) 
 
  Plus and Work passes ECDSA P-384 + HMAC-SHA-384 server key; blind Plus codes capped at the number paid for Yes 
 
