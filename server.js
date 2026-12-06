@@ -555,7 +555,8 @@ const payRefs = new Map(); // ref -> {plan, seats, t}
 function rzp(method, pathName, body) {
   return new Promise((resolve, reject) => {
     const data = body ? JSON.stringify(body) : "";
-    const req = https.request({ host: "api.razorpay.com", family: 4, path: "/v1" + pathName, method, timeout: 15000, // IPv4 only: Razorpay's IP whitelist takes IPv4 auth: RZP.id + ":" + RZP.secret,
+    // family 4: call Razorpay over IPv4 only, because its IP whitelist takes IPv4 addresses
+    const req = https.request({ host: "api.razorpay.com", family: 4, path: "/v1" + pathName, method, timeout: 15000, auth: RZP.id + ":" + RZP.secret,
       headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(data) } }, (res) => {
       let out = ""; res.on("data", (c) => { out += c; if (out.length > 1e6) req.destroy(); });
       res.on("end", () => { try { const j = JSON.parse(out); res.statusCode < 300 ? resolve(j) : reject(new Error((j.error && j.error.description) || "payment error")); } catch (e) { reject(e); } });
