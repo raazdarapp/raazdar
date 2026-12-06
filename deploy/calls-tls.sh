@@ -24,6 +24,7 @@ if ! cmp -s "\$D/$DOMAIN.crt" "\$T/cert.pem"; then
 fi
 SH
 chmod 755 /usr/local/sbin/raazdar-turn-cert
+grep -q '^simple-log' /etc/turnserver.conf || echo simple-log >> /etc/turnserver.conf  # log-file=/dev/null as-is, not /dev/null_<date>.log
 sed -i '/^tls-listening-port=/d; /^cert=/d; /^pkey=/d; /^no-dtls/d; /^cipher-list=/d; /^# TLS entrance/d' /etc/turnserver.conf
 [ -n "$IP2" ] && { grep -q "^listening-ip=$IP2" /etc/turnserver.conf || echo "listening-ip=$IP2" >> /etc/turnserver.conf; }
 cat >> /etc/turnserver.conf <<CONF
@@ -42,7 +43,7 @@ mkdir -p /etc/systemd/system/ghostchat.service.d
 printf '[Service]\nEnvironment=TURN_TLS_PORT=%s\n' "$PORT" > /etc/systemd/system/ghostchat.service.d/calls-tls.conf
 systemctl daemon-reload && systemctl restart ghostchat
 sleep 2
-if systemctl is-active --quiet coturn && timeout 5 openssl s_client -connect "${IP2:-127.0.0.1}:$PORT" -servername "$DOMAIN" </dev/null 2>/dev/null | grep -q "BEGIN CERTIFICATE\|Verify return code: 0"; then
+if systemctl is-active --quiet coturn && timeout 5 openssl s_client -connect "${IP2:-$(grep -m1 '^listening-ip=' /etc/turnserver.conf | cut -d= -f2 || echo 127.0.0.1)}:$PORT" -servername "$DOMAIN" </dev/null 2>/dev/null | grep -q "BEGIN CERTIFICATE\|Verify return code: 0"; then
   echo "✅ Calls now also work through strict Wi-Fi (TLS on port $PORT)."
 else echo "⚠️  Set up, but the TLS check didn't answer. Send me: systemctl status coturn --no-pager | tail -20"; fi
 echo "   If DigitalOcean's cloud firewall is on, also allow TCP $PORT."
