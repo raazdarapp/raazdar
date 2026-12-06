@@ -1,0 +1,10 @@
+/* payment pages (/buy, /paid): centred card, readable on phones */
+body { margin: 0; min-height: 100vh; background: #0b0b0c; color: #eee; font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 640px; margin: 0 auto; padding: 24px 16px 48px; box-sizing: border-box; }
+header { margin: 0 0 16px; font-size: 18px; } header span { color: #aaa; }
+.card { background: #151517; border: 1px solid #2a2a2e; border-radius: 16px; padding: 24px; box-sizing: border-box; width: 100%; overflow-wrap: anywhere; }
+.card h1, .card h2 { margin: 0 0 12px; }
+.card button, .card .btn { background: #d9b45a; color: #111; border: 0; border-radius: 10px; padding: 10px 18px; font: 600 15px system-ui, sans-serif; cursor: pointer; }
+.card a { color: #d9b45a; }
+code, .code, .paycode { font: 15px ui-monospace, Menlo, Consolas, monospace; background: #0d0d0f; border: 1px solid #2a2a2e; border-radius: 10px; padding: 12px; display: block; word-break: break-all; }
+.muted { color: #9a9a9f; font-size: 14px; }

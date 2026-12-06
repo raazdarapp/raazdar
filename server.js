@@ -566,7 +566,7 @@ function rzp(method, pathName, body) {
 }
 function payPage(res, title, bodyHtml, code = 200) {
   res.writeHead(code, { "Content-Type": "text/html; charset=utf-8" });
-  res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><link rel="icon" href="/icon.svg"><title>${title} | Raazdar</title><link rel="stylesheet" href="/admin/style.css"></head><body><main><header><b>Raazdar</b> <span>${title}</span></header><section class="card">${bodyHtml}</section></main></body></html>`);
+  res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><link rel="icon" href="/icon.svg"><title>${title} | Raazdar</title><link rel="stylesheet" href="/admin/style.css"><link rel="stylesheet" href="/pay.css"></head><body><main><header><b>Raazdar</b> <span>${title}</span></header><section class="card">${bodyHtml}</section></main></body></html>`);
 }
 setInterval(() => { const now = Date.now(); for (const [k, v] of payRefs) if (now - v.t > 86400e3) payRefs.delete(k); if (plans && plans.orders) { for (const [k, v] of Object.entries(plans.orders)) if (now - v.t > 7 * 864e5) delete plans.orders[k]; } }, 3600e3);
 // ---------- HTTP ----------
