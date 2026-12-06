@@ -1,0 +1,37 @@
+(* Raazdar session start, as in public/app.js seal()/unseal() (7.13+). Shared definitions. *)
+type exponent. type G. type kemsk. type kempk. type coins. type sskey. type spkey. type key.
+
+(* classic Diffie-Hellman on P-384 *)
+const g: G [data].
+fun exp(G, exponent): G.
+equation forall x: exponent, y: exponent; exp(exp(g, x), y) = exp(exp(g, y), x).
+
+(* ML-KEM-1024: an encapsulation gives a ciphertext and a shared secret *)
+fun kpk(kemsk): kempk.
+fun kct(kempk, coins): bitstring.
+fun kss(kempk, coins): bitstring.
+reduc forall sk: kemsk, r: coins; kdec(kct(kpk(sk), r), sk) = kss(kpk(sk), r).
+
+(* signatures: ECDSA P-384 (classic) and ML-DSA-87 (post-quantum), same abstract shape *)
+fun vk(sskey): spkey.
+fun sign(bitstring, sskey): bitstring.
+reduc forall m: bitstring, k: sskey; verify(sign(m, k), m, vk(k)) = true.
+fun dvk(sskey): spkey.
+fun dsign(bitstring, sskey): bitstring.
+reduc forall m: bitstring, k: sskey; dverify(dsign(m, k), m, dvk(k)) = true.
+
+(* HKDF "gc4-x3dh": sk = KDF(DH(ek, spk) || DH(IKa, spk) || ML-KEM secret, salt = ek) *)
+fun kdf(G, G, bitstring, G): key.
+(* AES-256-GCM *)
+fun aenc(bitstring, key, bitstring): bitstring.
+reduc forall m: bitstring, k: key, ad: bitstring; adec(aenc(m, k, ad), k, ad) = m.
+
+fun G2b(G): bitstring [data, typeConverter].
+fun P2b(kempk): bitstring [data, typeConverter].
+
+free net: channel.
+free A, B: bitstring.                 (* the two honest people's IDs *)
+free msg: bitstring [private].        (* Alice's first message to Bob *)
+
+event Sent(bitstring, bitstring, bitstring).
+event Accepted(bitstring, bitstring, bitstring).

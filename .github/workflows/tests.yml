@@ -30,5 +30,9 @@ jobs:
         run: |
           python security/attack_server.py 3999 | tee result.txt
           if grep -q "\[FAIL\]" result.txt; then echo "::error::A security test failed"; exit 1; fi
+      - name: Fuzz the server (hostile and random messages)
+        run: |
+          python security/fuzz_server.py 3999 4000 | tee fuzz.txt
+          if grep -q "^FAIL" fuzz.txt; then echo "::error::The server failed the fuzz test"; exit 1; fi
       - name: Dependency audit
         run: npm audit --omit=dev --audit-level=high

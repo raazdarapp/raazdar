@@ -338,3 +338,4 @@ html[lang="hi"] .hero h1, html[lang="hi"] .s-head h2, html[lang="hi"] .final h2,
 input.secret-in { -webkit-text-security: disc; text-security: disc; font-family: ui-monospace, Menlo, Consolas, monospace; letter-spacing: .08em; }
 input.secret-in.shown { -webkit-text-security: none; text-security: none; }
 .dl-other { margin-top: 14px; line-height: 1.7; }
+.status td:last-child { font-weight: 600; }

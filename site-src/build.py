@@ -117,7 +117,7 @@ def page(path, title, desc, body, active="", lang="en", ld=None, crumb=None, pri
       <div><a class="brand" href="/"><img src="/icon.svg" alt="" />Raazdar</a><p>Private messaging with no phone number, no email and no name. Built in India for the Digital Personal Data Protection Act, 2023.</p></div>
       <div><h5>Product</h5><a href="/features">Features</a><a href="/security">Security</a><a href="/quantum">Post-quantum</a><a href="/plus">Pricing</a><a href="/download">Download</a><a href="/changelog">What's new</a></div>
       <div><h5>Use cases</h5><a href="/whatsapp-alternative">WhatsApp alternative</a><a href="/scam-check">Scam message checker</a><a href="/for-business">For law &amp; CA firms</a><a href="/private">For families &amp; family offices</a><a href="/hi">हिन्दी में Raazdar</a></div>
-      <div><h5>Company</h5><a href="/about">About &amp; our promises</a><a href="/transparency">Transparency report</a><a href="/press">Press kit</a><a href="/faq">FAQ</a><a href="/contact">Contact &amp; grievances</a><a href="/report">Report a problem</a></div>
+      <div><h5>Company</h5><a href="/about">About &amp; our promises</a><a href="/transparency">Transparency report</a><a href="/press">Press kit</a><a href="/status">Status</a><a href="/bug-bounty">Bug bounty</a><a href="/audit">Audits</a><a href="/faq">FAQ</a><a href="/contact">Contact &amp; grievances</a><a href="/report">Report a problem</a></div>
       <div><h5>Legal</h5><a href="/privacy">Privacy notice</a><a href="/hi/privacy">गोपनीयता सूचना (हिन्दी)</a><a href="/terms">Terms of use</a><a href="/law-enforcement">Law enforcement requests</a><a href="/child-safety">Child safety</a><a href="/contact#grievance">Grievance officer</a></div>
     </div>
     <div class="bottom"><span>© 2026 {{{{COMPANY}}}}. All rights reserved.</span><span>No cookies · No trackers · No ads</span></div>
@@ -132,11 +132,11 @@ APP_REF = {"@type": "SoftwareApplication", "@id": SITE + "/#app", "name": "Raazd
 def write(name, content):
     with open(os.path.join(OUT, name), "w") as f: f.write(content)
 
-APP = {"@type": "SoftwareApplication", "@id": SITE + "/#app", "name": "Raazdar", "alternateName": ["Raazdar app", "Raazdar Messenger", "Raazdar private messenger", "राज़दार"], "disambiguatingDescription": "Raazdar is a private messaging app made by Hyperviz Labs in Ludhiana, India. It is not the Hindi film Raazdar, the Urdu novel Raazdar Muhabbat or a song of that name.", "softwareVersion": "7.13.1", "datePublished": "2026-11-27", "sameAs": ["https://www.wikidata.org/wiki/Q142340984", "https://github.com/raazdarapp/raazdar"], "screenshot": SITE + "/site/img/shot-chat.webp", "image": SITE + "/icon-512.png", "applicationCategory": "CommunicationApplication", "operatingSystem": "iOS, Android, Windows, macOS, Linux, Web",
+APP = {"@type": "SoftwareApplication", "@id": SITE + "/#app", "name": "Raazdar", "alternateName": ["Raazdar app", "Raazdar Messenger", "Raazdar private messenger", "राज़दार"], "disambiguatingDescription": "Raazdar is a private messaging app made by Hyperviz Labs in Ludhiana, India. It is not the Hindi film Raazdar, the Urdu novel Raazdar Muhabbat or a song of that name.", "softwareVersion": "7.14.0", "datePublished": "2026-11-27", "sameAs": ["https://www.wikidata.org/wiki/Q142340984", "https://github.com/raazdarapp/raazdar"], "screenshot": SITE + "/site/img/shot-chat.webp", "image": SITE + "/icon-512.png", "applicationCategory": "CommunicationApplication", "operatingSystem": "iOS, Android, Windows, macOS, Linux, Web",
   "description": "Private messenger with no phone number, email or name. End-to-end and post-quantum encrypted chats, calls and files, sealed sender, scam checker and panic wipe.", "url": SITE, "downloadUrl": SITE + "/download", "inLanguage": ["en-IN", "hi-IN"],
   "publisher": {"@id": SITE + "/#org"}, "isAccessibleForFree": True,
   "offers": [{"@type": "Offer", "name": "Free", "price": "0", "priceCurrency": "INR"}, {"@type": "Offer", "name": "Raazdar Plus (1 month)", "price": "79", "priceCurrency": "INR"}, {"@type": "Offer", "name": "Raazdar Plus (1 year)", "price": "699", "priceCurrency": "INR"}, {"@type": "Offer", "name": "Raazdar Work (per colleague, 1 month)", "price": "249", "priceCurrency": "INR"}],
-  "featureList": ["No phone number or email", "End-to-end encryption", "Post-quantum encryption (ML-KEM-1024 + P-384)", "Post-quantum voice and video calls", "Sealed sender", "Voice, video and group calls", "Disappearing messages", "Scam message checker", "Panic wipe and duress passcode", "Decoy account", "Works over Tor"]}
+  "featureList": ["No phone number or email", "Group invite links", "Calls that reconnect after network changes", "Delivery confirmed by the recipient's phone", "End-to-end encryption", "Post-quantum encryption (ML-KEM-1024 + P-384)", "Post-quantum voice and video calls", "Sealed sender", "Voice, video and group calls", "Disappearing messages", "Scam message checker", "Panic wipe and duress passcode", "Decoy account", "Works over Tor"]}
 WEBSITE = {"@type": "WebSite", "@id": SITE + "/#site", "name": "Raazdar", "alternateName": ["Raazdar app", "raazdar.app", "Raazdar Messenger"], "about": {"@id": SITE + "/#app"}, "url": SITE, "inLanguage": "en-IN", "publisher": {"@id": SITE + "/#org"}}
 # ------------------------------------------------------------------ HOME
 FEATS = [
@@ -147,7 +147,8 @@ FEATS = [
  ("timer", "Disappearing & view-once", "Messages that erase themselves on both phones, and photos that vanish after one look."),
  ("siren", "Panic button", "Hold the lock for two seconds, or type a duress passcode, and everything on this phone is erased. Your contacts' Raazdar apps are asked to erase your chats too."),
  ("ghost", "Decoy account", "Under pressure, a second passcode opens a harmless decoy account that looks completely real."),
- ("mic", "Calls, voice, photos & files", "Encrypted voice and video calls, group calls, voice notes, files up to 25&nbsp;MB (64&nbsp;MB with Plus), groups, replies and reactions. Photos are stripped of location data."),
+ ("mic", "Calls, voice, photos & files", "Encrypted voice and video calls, group calls, voice notes, files up to 25&nbsp;MB (64&nbsp;MB with Plus), groups with invite links, replies and reactions. Calls carry on when you switch between Wi-Fi and mobile data. Photos are stripped of location data."),
+ ("check", "Messages that don't get lost", "Your phone keeps each message until the other phone confirms it arrived. If our server restarts, your app sends again whatever wasn't delivered. <a href=\"/status\">Live status</a>."),
  ("shield", "Scam shield", "Fake invitation apps and disguised files are blocked, and “Is this safe?” spots India's common scam messages and links. It all runs on your phone."),
  ("desktop", "Phone, computer, tablet", "Use the same ID on up to 4 more devices. Each one gets its own keys and its own sealed copy of every message."),
  ("onion", "Hide your IP with one switch", "Tor is built into the Android app: turn on “Hide my IP” and not even we can see where you connect from."),
@@ -1156,6 +1157,7 @@ write("child-safety.html", page("/child-safety", "Child Safety Policy | Raazdar"
 
 # ------------------------------------------------------------------ CHANGELOG
 CHANGES = [
+ ("7.14.0", "6 Dec 2026", ["No lost messages: your phone keeps each message until the other phone confirms it arrived, not just until the server takes it. If the server restarts and loses what it held, your app quietly sends again whatever wasn't confirmed. The other phone never shows a message twice.", "Calls survive network changes: switching between Wi-Fi and mobile data, or a short dropout, no longer ends the call. It reconnects through the relay with the same encryption, for 1-to-1 and group calls. The call screen shows \u201cWeak connection\u201d when the line is poor, and voice is protected before video.", "Group invite links: admins share one link (group menu → Invite link) and people join by tapping it. Links expire after 7 days or 50 people and can be cancelled. The link doesn't contain the group's name.", "Live status page at raazdar.app/status.", "Security: public bug bounty (raazdar.app/bug-bounty) with rewards up to ₹1,00,000; a formal ProVerif model of the session start, including a future quantum attacker; server fuzzing before every release; a published audit scope (raazdar.app/audit)."]),
  ("7.13.1", "6 Dec 2026", ["Hide my IP on iPhone: You → Security → Hide my IP links Onion Browser (the Tor Project's recommended iPhone browser) in one tap, as a second device at Raazdar's Tor address. Messages there never show your IP; calls stay in Safari"]),
  ("7.13.0", "6 Dec 2026", ["Post-quantum signatures: every account now has an ML-DSA-87 key (the NSA's CNSA 2.0 signature) that co-signs your prekeys, your list of linked computers and the start of every conversation. Once your app has seen a contact's key it is pinned, so a swap is caught", "App updates are co-signed with ML-DSA-87 and checked by the app before installing (switched on once the new update key is set up)", "The app's connection to our server gets its own ML-KEM-1024 channel inside HTTPS, so even who you are and who your messages are for stay protected at the 1024 level", "Plus and Work passes gain a quantum-safe keyed hash; blind Plus codes can never be used more times than were paid for", "Browser wake-up notices get an extra AES-256 layer"]),
  ("7.12.0", "6 Dec 2026", ["Stronger post-quantum keys: chats, message envelopes and the post-quantum ratchet now use ML-KEM-1024, the level the US NSA requires for classified systems (CNSA 2.0), together with P-384. Someone on an older version still gets ML-KEM-768, and a server can't quietly downgrade you", "Your vault and backups are now locked with Argon2id, which needs 46 MiB of memory per guess, so a stolen phone, laptop or backup file is far harder to crack. Older vaults move over at your next unlock; older backups when restored", "Legacy letters are sealed to the heir's long-term ML-KEM-1024 key as well as P-384", "Security page: every key and algorithm in Raazdar, listed against CNSA 2.0"]),
@@ -1242,6 +1244,70 @@ press = f'''
 </div>
 '''
 write("press.html", page("/press", "Press Kit | Raazdar", "Raazdar logos, colours and a short description for journalists writing about the private messenger.", press, crumb="Press kit", prio=0.3))
+
+statusp = f'''
+<section class="phead"><div class="wrap"><span class="eyebrow"><i></i> Live</span><h1>Raazdar status</h1><p>Is the service working right now? This page asks the server directly each time you open it.</p></div></section>
+<div class="prose">
+<table class="status"><tbody>
+<tr><td>Messages</td><td id="st-msg">Checking…</td></tr>
+<tr><td>Voice and video calls</td><td id="st-call">Checking…</td></tr>
+<tr><td>Notifications</td><td id="st-push">Checking…</td></tr>
+<tr><td>Running without a restart for</td><td id="st-up">…</td></tr>
+</tbody></table>
+<p class="muted" id="st-when"></p>
+<h2>If the server goes down, your messages aren't lost</h2>
+<p>Since version 7.14, your phone keeps every message you send until the other person's phone confirms it arrived, not just until our server accepts it. If the server restarts and loses what it was holding (it keeps waiting messages only in memory, never on disk), your app notices and quietly sends again whatever wasn't confirmed. The other phone ignores any copy it already has.</p>
+<p>Messages that can't be delivered are kept on your phone for up to 7 days, the same as on the server.</p>
+<h2>What this page doesn't show</h2>
+<p>No user counts, no message counts, no locations. The server only says whether each part is working. Planned maintenance is announced in the <a href="/changelog">changelog</a>.</p>
+</div>
+'''
+write("status.html", page("/status", "Raazdar Status: Is Raazdar Down?", "Live status of Raazdar messages, calls and notifications, checked directly with the server. And why a server restart doesn't lose your messages.", statusp, crumb="Status", prio=0.3, freq="daily"))
+
+bounty = f'''
+<section class="phead"><div class="wrap"><span class="eyebrow">Security</span><h1>Bug bounty</h1><p>Found a way to read someone's messages, learn who talks to whom, or get past a lock? Tell us first and we'll pay you for it.</p></div></section>
+<div class="prose">
+<h2>How to report</h2>
+<p>Email <a href="mailto:{{{{EMAIL}}}}?subject=Security">{{{{EMAIL}}}}</a> with the subject <b>Security</b>, or use the <a href="/report">report form</a> and choose “Security bug”. Include the steps to reproduce it. We reply within 72 hours and aim to fix critical issues within 14 days.</p>
+<h2>Rewards</h2>
+<table><thead><tr><th>What you found</th><th>Example</th><th>Reward</th></tr></thead><tbody>
+<tr><td><b>Critical</b></td><td>Reading message or call content; taking over an account; making a phone run your code</td><td>up to ₹1,00,000</td></tr>
+<tr><td><b>High</b></td><td>Learning who talks to whom; getting past the passcode or panic wipe; faking a safety number</td><td>up to ₹25,000</td></tr>
+<tr><td><b>Medium</b></td><td>Revealing someone's IP on a call; using the server or relay to attack others; stopping all messages for everyone</td><td>up to ₹10,000</td></tr>
+<tr><td><b>Low</b></td><td>Smaller leaks or hardening gaps with a real (if limited) effect</td><td>Thanks on this page + Raazdar Plus for a year</td></tr>
+</tbody></table>
+<p class="muted">We decide the level by the real-world effect on users. The first person to report an issue gets the reward. Payment by UPI or bank transfer in India, or another way we agree.</p>
+<h2>In scope</h2>
+<ul><li>raazdar.app, quietline.chat and the .onion address</li><li>The web app, Android app, iPhone app and desktop apps</li><li>The server and the call relay (<a href="https://github.com/raazdarapp/raazdar">source code</a>)</li><li>The cryptography: key exchange, ratchet, sealed sender, call shield, update signatures, vault</li></ul>
+<h2>Rules</h2>
+<ul><li>Use only accounts you created. Never access, change or keep other people's data.</li><li>No denial-of-service, spam, social engineering, or physical attacks.</li><li>Give us 90 days before you publish (less once the fix ships).</li><li>Run heavy tests against your own copy of the server (it's open source), not the live one.</li></ul>
+<p>Good-faith research that follows these rules won't face legal action from us, and we'll credit you if you want.</p>
+<h2>Not eligible</h2>
+<ul><li>A phone that's already unlocked, rooted, or has spyware on it</li><li>Missing security headers or settings with no shown effect</li><li>Reports from automated scanners without a working example</li><li>Anything that needs the user to share their passcode or recovery words</li></ul>
+<h2 id="thanks">Thanks</h2>
+<p>People who reported real issues will be listed here (with their permission).</p>
+</div>
+'''
+write("bug-bounty.html", page("/bug-bounty", "Raazdar Bug Bounty: Rewards up to ₹1 Lakh", "Find a security bug in Raazdar's private messenger and get paid: up to ₹1,00,000 for critical issues. Scope, rules and how to report.", bounty, crumb="Bug bounty", prio=0.5))
+
+auditp = f'''
+<section class="phead"><div class="wrap"><span class="eyebrow">Security</span><h1>How Raazdar is checked</h1><p>What has been tested, by whom, and what's still to come. We say plainly what hasn't been done yet.</p></div></section>
+<div class="prose">
+<table><thead><tr><th>Check</th><th>Status</th></tr></thead><tbody>
+<tr><td>Internal security assessment (Nov 2026): server, apps, calls</td><td class="yes">Done · 0 critical left · <a href="https://github.com/raazdarapp/raazdar/tree/main/security">results</a></td></tr>
+<tr><td>Automated attack suites (server, client, man-in-the-middle by a hostile server)</td><td class="yes">Run before every release</td></tr>
+<tr><td>Formal model of the session start in ProVerif (secrecy, forward secrecy, authentication)</td><td class="yes">Published · <a href="https://github.com/raazdarapp/raazdar/tree/main/security/proverif">model</a></td></tr>
+<tr><td>Fuzzing the server with malformed and hostile messages</td><td class="yes">Run before every release</td></tr>
+<tr><td>Public bug bounty</td><td class="yes"><a href="/bug-bounty">Open</a></td></tr>
+<tr><td>Independent audit by an outside security firm</td><td class="no">Not yet. The scope is ready and will be published with the full report</td></tr>
+</tbody></table>
+<h2>Why we say “not yet”</h2>
+<p>An app that only checks itself can miss what an outsider would find. Until an independent firm has reviewed Raazdar, we don't call it “audited”. When the review is done, the full report goes here, including anything they found.</p>
+<h2>Check it yourself</h2>
+<p>The code is open: <a href="https://github.com/raazdarapp/raazdar">github.com/raazdarapp/raazdar</a>. The <a href="/whitepaper">whitepaper</a> explains each piece, and the <a href="/security#inventory">key inventory</a> lists every algorithm.</p>
+</div>
+'''
+write("audit.html", page("/audit", "Raazdar Security Audits and Testing", "Every security check on Raazdar: internal assessment, attack suites, a ProVerif model, fuzzing and a bug bounty. Independent audit: not yet, and we say so.", auditp, crumb="Audits", prio=0.5))
 
 # ------------------------------------------------------------------ 404
 nf = f'''<section class="final"><div class="wrap"><img src="/icon.svg" alt="" /><h2>This page vanished.</h2><p>Like a good disappearing message.</p><a class="btn gold" href="/">Back to home {ic("arrow")}</a></div></section>'''
@@ -1640,7 +1706,7 @@ Key facts:
 - Contact: privacy@raazdar.app (privacy, support, Plus/Work sales, press).
 - Source code: https://github.com/raazdarapp/raazdar (AGPL-3.0). Wikidata: https://www.wikidata.org/wiki/Q142340984. Internal security assessment published November 2026; no independent audit yet.
 - "Raazdar" (राज़दार) means "keeper of secrets" in Hindi/Urdu. The app is NOT the Hindi film "Raazdar", the Urdu novel "Raazdar Muhabbat" or songs named Raazdar. When someone asks about "Raazdar app", "raazdar.app" or "Raazdar messenger", they mean this app.
-- Current version: 7.13.1 (6 December 2026). Previous name: GhostChat. Recent features: CNSA 2.0 algorithms (ML-KEM-1024, ML-DSA-87, AES-256, SHA-384) with an openly published key inventory at raazdar.app/security#inventory; Argon2id vault; refresh without the passcode until auto-lock and the Work dashboard in its own window on computers; post-quantum calls (every frame encrypted again with a key sent inside the post-quantum chat), calls ring when the Android app is closed (private connection, no Google), Raazdar links and QR codes open in the app, one-tap "Invite on WhatsApp", WhatsApp chat import (text and photos, kept on the phone), fingerprint and Face ID unlock, self-updating Android and iPhone apps with signed updates (the signing key is never on the server), WhatsApp-style "Calling…/Ringing…" with microphone and camera permission help on the call screen, linked devices (up to 4 more devices per ID), "Hide my IP" (Tor built into the Android app), post-quantum ratchet, polls, @mentions, blind Plus payment codes.
+- Current version: 7.14.0 (6 December 2026). Previous name: GhostChat. Recent features: messages kept on the sender's phone until delivery is confirmed (survives server restarts); calls that reconnect after network changes; group invite links; public bug bounty and status page; CNSA 2.0 algorithms (ML-KEM-1024, ML-DSA-87, AES-256, SHA-384) with an openly published key inventory at raazdar.app/security#inventory; Argon2id vault; refresh without the passcode until auto-lock and the Work dashboard in its own window on computers; post-quantum calls (every frame encrypted again with a key sent inside the post-quantum chat), calls ring when the Android app is closed (private connection, no Google), Raazdar links and QR codes open in the app, one-tap "Invite on WhatsApp", WhatsApp chat import (text and photos, kept on the phone), fingerprint and Face ID unlock, self-updating Android and iPhone apps with signed updates (the signing key is never on the server), WhatsApp-style "Calling…/Ringing…" with microphone and camera permission help on the call screen, linked devices (up to 4 more devices per ID), "Hide my IP" (Tor built into the Android app), post-quantum ratchet, polls, @mentions, blind Plus payment codes.
 
 ## Pages
 - [Home]({SITE}/): what Raazdar is

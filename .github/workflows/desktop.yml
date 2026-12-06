@@ -1,6 +1,7 @@
 # Builds the Raazdar desktop apps (Windows, macOS, Linux) and publishes them as a release.
 # The apps are a locked-down window onto https://raazdar.app/app with screenshot blocking.
-# They are not code-signed yet, so Windows SmartScreen and macOS Gatekeeper will warn on first open.
+# Code signing switches on by itself once the secrets exist (see docs/SIGNING.md); until then the apps
+# build unsigned and Windows SmartScreen / macOS Gatekeeper warn on first open.
 # Each platform publishes into the same release as soon as it is built (macOS machines are sometimes busy).
 name: Build desktop apps
 on:
@@ -32,10 +33,71 @@ jobs:
         shell: bash
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
+          # macOS: Developer ID certificate + the same App Store Connect API key the iPhone build uses
+          CSC_LINK: ${{ matrix.name == 'mac' && secrets.MAC_CERT_P12 || '' }}
+          CSC_KEY_PASSWORD: ${{ matrix.name == 'mac' && secrets.MAC_CERT_PASS || '' }}
+          ASC_KEY_P8: ${{ matrix.name == 'mac' && secrets.ASC_KEY_P8 || '' }}
+          APPLE_API_KEY_ID: ${{ matrix.name == 'mac' && secrets.ASC_KEY_ID || '' }}
+          APPLE_API_ISSUER: ${{ matrix.name == 'mac' && secrets.ASC_ISSUER_ID || '' }}
+          # Windows option A: Azure Artifact Signing (only for organisations in the US, Canada, EU, UK)
+          AZURE_TENANT_ID: ${{ matrix.name == 'windows' && secrets.AZURE_TENANT_ID || '' }}
+          AZURE_CLIENT_ID: ${{ matrix.name == 'windows' && secrets.AZURE_CLIENT_ID || '' }}
+          AZURE_CLIENT_SECRET: ${{ matrix.name == 'windows' && secrets.AZURE_CLIENT_SECRET || '' }}
+          AZURE_SIGN_ENDPOINT: ${{ secrets.AZURE_SIGN_ENDPOINT }}
+          AZURE_SIGN_ACCOUNT: ${{ secrets.AZURE_SIGN_ACCOUNT }}
+          AZURE_SIGN_PROFILE: ${{ secrets.AZURE_SIGN_PROFILE }}
+          AZURE_SIGN_PUBLISHER: ${{ secrets.AZURE_SIGN_PUBLISHER }}
         run: |
+          if [ -n "$CSC_LINK" ]; then export CSC_IDENTITY_AUTO_DISCOVERY=true; fi
+          if [ -n "$ASC_KEY_P8" ]; then printf '%s' "$ASC_KEY_P8" > "$RUNNER_TEMP/asc.p8"; export APPLE_API_KEY="$RUNNER_TEMP/asc.p8"; fi
+          [ -n "$CSC_LINK" ] || unset CSC_LINK CSC_KEY_PASSWORD
+          node sign-setup.js
           npm install --no-audit --no-fund
           npx electron-builder --publish never
-          cd dist
+          rm -f "$RUNNER_TEMP/asc.p8"
+      # Windows option B: SSL.com eSigner cloud certificate (works for Indian companies; runs only if its secrets exist)
+      - name: Check for Windows signing secrets
+        id: essign
+        if: matrix.name == 'windows'
+        shell: bash
+        env: { U: "${{ secrets.ES_USERNAME }}", A: "${{ secrets.AZURE_CLIENT_SECRET }}" }
+        run: if [ -n "$U" ] && [ -z "$A" ]; then echo "ok=true" >> "$GITHUB_OUTPUT"; fi
+      - name: Find the Windows files
+        if: steps.essign.outputs.ok == 'true'
+        id: exes
+        shell: bash
+        run: |
+          cd desktop/dist
+          echo "setup=$PWD/$(ls *.exe | grep -vi portable | head -1)" >> "$GITHUB_OUTPUT"
+          echo "portable=$PWD/$(ls *portable*.exe | head -1)" >> "$GITHUB_OUTPUT"
+      - name: Sign the Windows installer (eSigner)
+        if: steps.essign.outputs.ok == 'true'
+        uses: sslcom/esigner-codesign@develop
+        with:
+          command: sign
+          username: ${{ secrets.ES_USERNAME }}
+          password: ${{ secrets.ES_PASSWORD }}
+          credential_id: ${{ secrets.ES_CREDENTIAL_ID }}
+          totp_secret: ${{ secrets.ES_TOTP_SECRET }}
+          file_path: ${{ steps.exes.outputs.setup }}
+          override: true
+          environment_name: PROD
+      - name: Sign the portable Windows app (eSigner)
+        if: steps.essign.outputs.ok == 'true'
+        uses: sslcom/esigner-codesign@develop
+        with:
+          command: sign
+          username: ${{ secrets.ES_USERNAME }}
+          password: ${{ secrets.ES_PASSWORD }}
+          credential_id: ${{ secrets.ES_CREDENTIAL_ID }}
+          totp_secret: ${{ secrets.ES_TOTP_SECRET }}
+          file_path: ${{ steps.exes.outputs.portable }}
+          override: true
+          environment_name: PROD
+      - name: Checksums
+        working-directory: desktop/dist
+        shell: bash
+        run: |
           shopt -s nullglob
           for f in *.exe *.dmg *.AppImage *.deb; do if command -v sha256sum >/dev/null; then sha256sum "$f"; else shasum -a 256 "$f"; fi; done > SHA256SUMS-${{ matrix.name }}.txt
           cat SHA256SUMS-${{ matrix.name }}.txt

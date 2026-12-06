@@ -18,7 +18,7 @@
 // although Tor already encrypts and authenticates .onion connections. There we use our bundled,
 // audited implementation (pq.js), which is byte-for-byte compatible with the browser's own.
 const IS_ONION = /\.onion$/i.test(location.hostname);
-const APP_VER = "Raazdar 7.13.1"; // the one place the version lives (server, update script and error screen read it); bump sw.js cache too
+const APP_VER = "Raazdar 7.14.0"; // the one place the version lives (server, update script and error screen read it); bump sw.js cache too
 const BUILTIN_CRYPTO = !crypto.subtle && IS_ONION && !!(self.PQ && self.PQ.subtle);
 const subtle = crypto.subtle || (BUILTIN_CRYPTO ? self.PQ.subtle : undefined);
 const $ = (s) => document.querySelector(s);
@@ -676,6 +676,7 @@ function connect() {
       if (m.spk !== cur.id) inbox.send(JSON.stringify({ t: "spk", spk: spkPublic(cur) }));
       if (!!S.staffMode !== !!m.staff) { S.staffMode = !!m.staff; S.staffServer = m.server || ""; persist(); staffBanner(); }
       syncPush(); wakeSync(); sendPass();
+      if (typeof m.ep === "string") { if (S.srvEp && S.srvEp !== m.ep) resendUnconfirmed(); if (S.srvEp !== m.ep) { S.srvEp = m.ep; persist(); } }
       if (S.dl && (!m.dl || +m.dl.ts < +S.dl.ts)) inbox.send(JSON.stringify({ t: "devs", dl: S.dl })); // after a server restart
       else if (m.dl && (!S.dl || +m.dl.ts > +S.dl.ts)) { S.dl = { ts: +m.dl.ts, devs: m.dl.devs, sig: m.dl.sig }; persist(); }
     } else if (m.t === "msg") onEnvelope(m);
@@ -698,7 +699,10 @@ function connectDrop() {
     if (!S) return;
     const i = S.outbox.findIndex((o) => o.mid === m.mid); if (i < 0) return;
     if (m.t === "error" && m.error === "busy") { clearTimeout(retryT); retryT = setTimeout(flushOutbox, 30e3 + Math.random() * 30e3); return; }
-    const o = S.outbox.splice(i, 1)[0];
+    const o = S.outbox[i];
+    if (m.t === "queued" && o.k) { o.h = 1; o.nd = 0; if (!o.q) { o.q = Date.now(); if (o.local) setStatus(o.conv || o.to, o.local, "sent"); } persist(); return; } // keep it until their phone confirms (7.14)
+    if (m.t === "error" && o.q) { o.h = 0; o.nd = 1; persist(); waitRetry(); return; } // after a server crash their ID isn't back yet: try again later
+    S.outbox.splice(i, 1);
     if (o.local) setStatus(o.conv || o.to, o.local, m.t === "queued" ? "sent" : "failed");
     persist();
   });
@@ -710,7 +714,38 @@ function flushOutbox() {
   if (!dropReady || !S) return;
   // never let one oversized message block the queue (the server would drop the connection)
   for (const o of S.outbox.filter((x) => x.env.length > MAX_ENV)) { S.outbox.splice(S.outbox.indexOf(o), 1); if (o.local) setStatus(o.conv || o.to, o.local, "failed"); persist(); }
-  S.outbox.forEach(dropSend);
+  trimKept();
+  S.outbox.filter((o) => !o.h && !o.nd).forEach(dropSend); // ones the server already holds aren't sent again
+  if (S.outbox.some((o) => o.nd)) waitRetry();
+}
+// No lost messages (7.14): a chat message stays on this phone until the other phone's delivery
+// receipt arrives, not just until the server takes it. If the server lost its queue (crash or
+// reboot: its "epoch" changed), everything not yet confirmed is quietly sent again. Their app
+// ignores repeats (each copy can be opened only once). Kept for 7 days at most, 5 re-sends.
+const KEEP_MS = 7 * 864e5, KEEP_BYTES = 25e6;
+function trimKept() {
+  if (!S) return; const now = Date.now(); let bytes = 0, cut = false;
+  for (let i = S.outbox.length - 1; i >= 0; i--) {
+    const o = S.outbox[i]; if (!o.q) continue;
+    bytes += o.env.length;
+    if (now - o.q > KEEP_MS || (o.r || 0) > 5 || bytes > KEEP_BYTES) { S.outbox.splice(i, 1); cut = true; }
+  }
+  if (cut) persist();
+}
+function resendUnconfirmed() {
+  if (!S) return; let n = 0;
+  for (const o of S.outbox) if (o.q) { o.h = 0; o.nd = 0; o.r = (o.r || 0) + 1; n++; }
+  if (n) { persist(); flushOutbox(); }
+}
+let ndT = null;
+function waitRetry(now) { // the person's phone hasn't come back to the server yet: try every few minutes
+  if (ndT && !now) return; clearTimeout(ndT);
+  ndT = setTimeout(() => { ndT = null; if (!S || !dropReady) return; trimKept(); const w = S.outbox.filter((o) => o.nd); if (w.length) { w.forEach((o) => { o.nd = 0; dropSend(o); }); } }, now ? 0 : 120e3 + Math.random() * 120e3);
+}
+function confirmKept(cid, mid, from) { // their receipt arrived: forget the kept copies for that person
+  if (!S) return; const before = S.outbox.length;
+  S.outbox = S.outbox.filter((o) => !(o.k === mid && o.conv === cid && o.to.split(".")[0] === from));
+  return before !== S.outbox.length;
 }
 function setConn() { const c = $("#conn"); if (!c) return; const on = ready && dropReady; c.classList.toggle("off", !on); c.title = on ? "Connected" : "Connecting…"; }
 
@@ -757,7 +792,7 @@ async function post(c, body, local, convId) {
   const tg = await targetsOf(c); if (!tg.length) throw new Error("No device to send to");
   let first = true;
   for (const t of tg) {
-    const o = { to: addrOf(c.id, t.dev), mid: rid(16), env: await seal(c, body, t), local: first ? local : null, conv: convId || c.id };
+    const o = { to: addrOf(c.id, t.dev), mid: rid(16), env: await seal(c, body, t), local: first ? local : null, conv: convId || c.id, ...(local ? { k: local } : {}) };
     if (body && ((body.k === "call" && body.t === "offer") || (body.k === "gcall" && body.t === "ring"))) o.ring = Date.now(); // a closed phone rings instead of "New message"
     if (o.env.length > MAX_ENV) throw new Error("Too large to send");
     first = false;
@@ -877,7 +912,9 @@ async function onEnvelope(m, viaMesh) {
   }
   if (k === "org") { await onOrgMsg(from, c, body); persist(); return; }
   const cid = body.gid && isGroup(body.gid) ? body.gid : from;
-  if (k === "rcpt") { for (const id of [].concat(body.mids || []).slice(0, 50)) if (typeof id === "string" && MID_RE.test(id)) markDelivered(cid, id, from); persist(); return; }
+  if (k === "gjoin") { if (!(S.blocked || {})[from]) await onGroupJoin(from, c, body); persist(); return; }
+  if (k === "gjoinno") { if (S.joining && S.joining[body.gid] && S.joining[body.gid].a === from) { delete S.joining[body.gid]; persist(); toast(body.full ? "That group is full" : "That invite link has expired or was cancelled. Ask for a new one"); } return; }
+  if (k === "rcpt") { for (const id of [].concat(body.mids || []).slice(0, 50)) if (typeof id === "string" && MID_RE.test(id)) { markDelivered(cid, id, from); confirmKept(cid, id, from); } persist(); return; }
 
   if (k === "gstate") {
     if (!isGroup(body.gid) || !Array.isArray(body.members) || body.members.length > 256 || body.admin !== from) return;
@@ -889,7 +926,7 @@ async function onEnvelope(m, viaMesh) {
     if (!members.includes(S.me.id)) { if (g) { sysMsg(g.gid, "You were removed from this group"); g.members = []; g.removed = true; } persist(); renderList(); if (current === body.gid) renderMessages(); return; }
     const name = String(body.name || "Group").slice(0, 40), timer = TIMERS.some((t) => t[0] === +body.timer) ? +body.timer : 0;
     if (!g) {
-      S.groups[body.gid] = { gid: body.gid, name, members, admin: from, timer, v: +body.v, unread: 1, request: !S.contacts[from] && !(S.org && S.org.admin === from), added: Date.now(), ann: !!body.ann, admins: Array.isArray(body.admins) ? body.admins.filter((x) => ID_RE.test(x)).slice(0, 20) : undefined, ...(typeof body.org === "string" ? { org: body.org.slice(0, 20) } : {}) };
+      S.groups[body.gid] = { gid: body.gid, name, members, admin: from, timer, v: +body.v, unread: 1, request: !S.contacts[from] && !(S.org && S.org.admin === from) && !(S.joining && S.joining[body.gid] && S.joining[body.gid].a === from), added: Date.now(), ann: !!body.ann, admins: Array.isArray(body.admins) ? body.admins.filter((x) => ID_RE.test(x)).slice(0, 20) : undefined, ...(typeof body.org === "string" ? { org: body.org.slice(0, 20) } : {}) };
       sysMsg(body.gid, `${displayName(c)} added you to "${name}"`);
     } else {
       const added = members.filter((x) => !g.members.includes(x)), gone = g.members.filter((x) => !members.includes(x));
@@ -914,7 +951,7 @@ async function onEnvelope(m, viaMesh) {
   if (isGroup(cid) && !target.members.includes(from)) return; // not a member: ignore
   if (target.ann && from !== target.admin && !(target.admins || []).includes(from) && k !== "react" && k !== "vote" && k !== "payok") return; // announcement channel: only the admin posts
   const list = msgs(cid), mid = safeMid(body.mid);
-  if (list.some((x) => x.mid === mid)) return;
+  if (list.some((x) => x.mid === mid)) { const d = list.find((x) => x.mid === mid); if (d && !d.me && d.from === from && !d.sys) post(c, { k: "rcpt", mids: [mid], ...(isGroup(cid) ? { gid: cid } : {}) }, null, cid).catch(() => {}); return; } // a repeat: confirm again so their phone stops keeping it
   if (k === "pin") { const ref = String(body.ref || ""); if (list.some((x) => x.mid === ref)) { target.pinMsg = body.on ? ref : target.pinMsg === ref ? null : target.pinMsg; persist(); if (current === cid) renderMessages(true); } return; }
   if (k === "edit") {
     const ref = String(body.ref || ""), m = list.find((x) => x.mid === ref);
@@ -2587,9 +2624,50 @@ function groupMenu(g) {
     ["👥  Members", () => membersDialog(g)], ["📤  Export chat  ✦", exportChat],
     [isMuted(g) ? "🔔  Unmute" : "🔕  Mute notifications", () => muteDialog(g)], [g.archived ? "🗄️  Unarchive" : "🗄️  Archive group", () => toggleArchive(g)],
     ["🚩  Report a member", () => { const o = others(g); if (!o.length) return; menu("Report which member?", "", o.map((id) => [memberName(id), () => reportDialog(id)])); }],
-    ...(admin && !g.removed ? [["➕  Add members", () => addMembersDialog(g)], ["✏️  Rename group", () => renameGroup(g)], ["⏱  Disappearing messages", timerDialog]] : []),
+    ...(admin && !g.removed ? [["➕  Add members", () => addMembersDialog(g)], ["🔗  Invite link", () => groupLinkMake(g)], ["✏️  Rename group", () => renameGroup(g)], ["⏱  Disappearing messages", timerDialog]] : []),
     [g.removed ? "🗑️  Delete group" : "🚪  Leave group", () => leaveGroup(g), "danger"],
   ]);
+}
+// ---- group invite links (7.14) ----
+// The admin shares a link; tapping it sends a sealed "let me in" to the admin's app, which checks the link
+// (not cancelled, not expired, not used up) and adds the person. The server sees only ordinary sealed messages.
+// The link carries no group name: whoever carries the link (WhatsApp, SMS…) learns nothing about the group.
+const GLINK_DAYS = 7, GLINK_MAX = 50;
+function groupLinkMake(g) {
+  g.links = g.links || {};
+  const now = Date.now(); let t = Object.keys(g.links).find((k) => g.links[k].x > now && g.links[k].used < g.links[k].max);
+  const show = () => {
+    const l = g.links[t], url = BASE() + "/app#grp=" + packLink({ v: 1, a: S.me.id, g: g.gid, t });
+    modal("Group invite link", `<p class="small">Anyone with this link can join <b>${esc(g.name)}</b>. It works for ${GLINK_DAYS} days or ${l.max} people, whichever comes first.</p>
+      <input id="gl-url" readonly value="${esc(url)}" /><p class="small muted">Used ${l.used} of ${l.max} · until ${fmtDate(l.x)}. The link doesn't contain the group's name.</p>`,
+      [["Copy link", () => { copy(url, "Link copied"); return true; }, "primary"], ...(navigator.share ? [["Share…", () => { navigator.share({ url, text: "Join my group on Raazdar" }).catch(() => {}); return true; }]] : []),
+       ["Cancel this link", () => { delete g.links[t]; persist(); toast("Link cancelled. Nobody new can join with it"); }, "danger"], ["Close", () => {}]]);
+  };
+  if (t) return show();
+  t = rid(16); g.links[t] = { t: now, x: now + GLINK_DAYS * 864e5, used: 0, max: GLINK_MAX }; persist(); show();
+}
+function groupLinkDialog(d) {
+  if (d.a === S.me.id) return toast("That's your own group's link");
+  if ((S.groups || {})[d.g] && S.groups[d.g].members.includes(S.me.id)) { openChat(d.g); return toast("You're already in this group"); }
+  modal("Join a group?", `<p class="small">Someone invited you to a group. The group's admin is <span class="mono">${esc(d.a)}</span>.</p><p class="small muted">If you join, the admin and the members see your Raazdar ID and nickname. You'll see the group's name once you're in.</p>`,
+    [["Join", async () => {
+      try {
+        const c = await ensurePeer(d.a);
+        S.joining = S.joining || {}; S.joining[d.g] = { a: d.a, at: Date.now() }; persist();
+        await post(c, { k: "gjoin", gid: d.g, t: String(d.t || "").slice(0, 40), mid: rid(), name_: S.me.name || "" }, null, d.g);
+        toast("Asked to join. You'll be in as soon as the admin's phone is online");
+      } catch (e) { toast(e.message || "Couldn't send the request"); }
+    }, "primary"], ["Not now", () => {}]]);
+}
+async function onGroupJoin(from, c, body) { // on the admin's phone
+  const g = (S.groups || {})[body.gid]; if (!g || g.admin !== S.me.id || g.removed) return;
+  const l = g.links && g.links[String(body.t || "")], now = Date.now();
+  if (g.members.includes(from)) return pushGroupState(g); // already in: just send the group again
+  if (!l || l.x < now || l.used >= l.max) return post(c, { k: "gjoinno", gid: g.gid, mid: rid() }, null, g.gid).catch(() => {});
+  if (g.members.length + 1 > lim().group) return post(c, { k: "gjoinno", gid: g.gid, full: 1, mid: rid() }, null, g.gid).catch(() => {});
+  l.used++; g.members.push(from);
+  sysMsg(g.gid, `${memberName(from)} joined with the invite link`); persist(); renderList(); if (current === g.gid) renderMessages();
+  await pushGroupState(g);
 }
 function membersDialog(g) {
   const admin = g.admin === S.me.id;
@@ -2926,7 +3004,8 @@ async function newPC(cfg, sh) {
   };
   pc.onconnectionstatechange = () => {
     if (!call || call.pc !== pc) return;
-    if (pc.connectionState === "connected") onCallConnected();
+    if (pc.connectionState === "connected") { if (call.reco) { call.reco = 0; clearTimeout(call.recoT); } onCallConnected(); }
+    else if (call.t0 && (pc.connectionState === "disconnected" || pc.connectionState === "failed")) callLost(pc.connectionState === "failed"); // network changed or dropped: try to carry on
     else if (pc.connectionState === "failed") { callSignal(peer(call.peer), { t: "end", id: call.id }).catch(() => {}); endCall("Call failed. Check your connection"); }
     else if (pc.connectionState === "disconnected") setCallStatus("Reconnecting…");
   };
@@ -3065,10 +3144,21 @@ function onCallSignal(c, b) {
   }
   if (!call || call.id !== id || call.peer !== c.id) return;
   if (b.t === "answer" && call.out && call.pc) { setCallStatus("Connecting…"); if (call.sh) { call.sh.setOn(b.pq === 1, true); shieldUI(); } call.pc.setRemoteDescription({ type: "answer", sdp: String(b.sdp || "").slice(0, 20000) }).catch(() => endCall("Call failed")); }
+  else if (b.t === "reoffer" && !call.out && call.pc && typeof b.sdp === "string") reAnswer(c, id, b.sdp.slice(0, 20000));
+  else if (b.t === "reanswer" && call.out && call.pc && typeof b.sdp === "string") { if (call.pc.signalingState === "have-local-offer") call.pc.setRemoteDescription({ type: "answer", sdp: b.sdp.slice(0, 20000) }).catch(() => {}); }
+  else if (b.t === "iceask" && call.out && call.t0) { if (!call.reco) callLost(true); else iceRestart(); }
   else if (b.t === "ringing" && call.out && !call.t0 && !call.rang) { call.rang = true; if (!call.pc || call.pc.connectionState !== "connected") { setCallStatus("Ringing…"); ringBackStart(); } }
   else if (b.t === "decline") endCall("Declined");
   else if (b.t === "busy") endCall("Busy on another call");
   else if (b.t === "end") endCall(call.t0 ? "Call ended" : call.out ? "Call ended" : "Missed call", !call.t0 && !call.out);
+}
+async function reAnswer(c, id, sdp) {
+  try {
+    if (!call.reco) { call.reco = Date.now(); clearTimeout(call.recoT); call.recoT = setTimeout(() => { if (call && call.id === id && call.reco) endCall("Call dropped. Check your connection"); }, 25000); }
+    await call.pc.setRemoteDescription({ type: "offer", sdp });
+    await call.pc.setLocalDescription(await call.pc.createAnswer()); await iceDone(call.pc);
+    if (call && call.id === id) await callSignal(c, { t: "reanswer", id, sdp: call.pc.localDescription.sdp });
+  } catch {}
 }
 async function acceptCall() {
   if (!call || call.out) return;
@@ -3107,13 +3197,70 @@ async function callCode() {
     return [0, 1, 2, 3].map((i) => CALL_EMOJI[h[i] & 63]).join(" ");
   } catch { return ""; }
 }
+// ---- calls on bad networks (7.14) ----
+// Switching Wi-Fi ↔ mobile data, or a short dropout, no longer ends the call: the caller's phone
+// finds a new path through the relay (an "ICE restart") and both carry on with the same encryption.
+// The other side asks for it if its own network changed. Gives up after 25 seconds.
+function callLost(hard) {
+  if (!call || !call.pc) return;
+  const id = call.id;
+  if (!call.reco) {
+    call.reco = Date.now(); clearTimeout(call.recoT);
+    call.recoT = setTimeout(() => { if (call && call.id === id && call.reco) { callSignal(peer(call.peer), { t: "end", id }).catch(() => {}); endCall("Call dropped. Check your connection"); } }, 25000);
+  }
+  clearTimeout(call.iceT);
+  call.iceT = setTimeout(() => { if (call && call.id === id && call.reco) iceRestart(); }, hard ? 0 : 2500); // a blip often heals itself
+}
+async function iceRestart() {
+  if (!call || !call.pc || call.pc.signalingState === "closed") return;
+  const c = peer(call.peer), id = call.id;
+  if (!call.out) return callSignal(c, { t: "iceask", id }).catch(() => {}); // only the caller makes new offers (no clashes)
+  if (call.restarting || call.pc.signalingState !== "stable") return;
+  call.restarting = true;
+  try {
+    const cfg = await getTurn(); if (!cfg.error && relayOk(cfg)) try { call.pc.setConfiguration({ ...call.pc.getConfiguration(), iceServers: cfg.iceServers || [] }); } catch {}
+    await call.pc.setLocalDescription(await call.pc.createOffer({ iceRestart: true })); await iceDone(call.pc);
+    if (call && call.id === id) await callSignal(c, { t: "reoffer", id, sdp: call.pc.localDescription.sdp });
+  } catch {}
+  if (call && call.id === id) call.restarting = false;
+}
+function onNetChange() { // the phone switched networks: don't wait for the call to notice
+  if (call && call.t0 && call.pc && !call.reco) iceRestart(); // a fresh path; the call keeps going on the old one meanwhile
+}
+window.addEventListener("online", onNetChange);
+try { navigator.connection && navigator.connection.addEventListener("change", onNetChange); } catch {}
+// voice first: on a weak network the phone protects the sound before the picture
+function callPriorities(pc) {
+  for (const s of pc.getSenders()) {
+    if (!s.track) continue;
+    try {
+      const p = s.getParameters(); p.encodings = p.encodings && p.encodings.length ? p.encodings : [{}];
+      for (const e of p.encodings) { e.priority = s.track.kind === "audio" ? "high" : "low"; e.networkPriority = e.priority; }
+      if (s.track.kind === "video") p.degradationPreference = "balanced";
+      s.setParameters(p).catch(() => {});
+    } catch {}
+  }
+}
+async function callQuality() { // shown on the call screen: "Weak connection"
+  if (!call || !call.pc || !call.t0) return;
+  try {
+    const st = await call.pc.getStats(); let lost = 0, got = 0, rtt = 0;
+    st.forEach((r) => {
+      if (r.type === "inbound-rtp" && r.kind === "audio") { lost += r.packetsLost || 0; got += r.packetsReceived || 0; }
+      if (r.type === "candidate-pair" && r.nominated && r.state === "succeeded") rtt = r.currentRoundTripTime || rtt;
+    });
+    const p = call.q || { lost: 0, got: 0 }, dl = lost - p.lost, dg = got - p.got; call.q = { lost, got };
+    call.weak = (dg + dl > 20 && dl / (dg + dl) > 0.08) || rtt > 0.7;
+  } catch {}
+}
 function onCallConnected() {
   if (!call || call.t0) return;
   callSound(); setTimeout(callSound, 1500); // make sure the other person's voice is playing
   callCode().then((code) => { const e = document.querySelector("#call .call-e2e"); if (e && code && call) { e.innerHTML = `${call.sh && call.sh.ok ? "🔐 Post-quantum · " : "🔒 "}Call code <b class="callcode">${code}</b><small>Read the pictures to each other. Same on both screens = no one in the middle.</small>`; } });
   clearTimeout(call.timeout); call.t0 = Date.now(); $("#call").classList.add("live"); ringBackStop();
   applyAudioRoute(); setTimeout(applyAudioRoute, 800);
-  call.tick = setInterval(() => { setCallStatus(fmtDur((Date.now() - call.t0) / 1000)); if (!$("#call-pill").classList.contains("hidden")) syncPill(); }, 1000); setCallStatus("0:00");
+  callPriorities(call.pc);
+  call.tick = setInterval(() => { if ((Date.now() - call.t0) % 3000 < 1000) callQuality(); setCallStatus(fmtDur((Date.now() - call.t0) / 1000) + (call.reco ? " · Reconnecting…" : call.weak ? " · Weak connection" : "")); if (!$("#call-pill").classList.contains("hidden")) syncPill(); }, 1000); setCallStatus("0:00");
 }
 function hangUp() {
   if (!call) return;
@@ -3135,7 +3282,7 @@ function endCall(text, missed) {
   const k = call; call = null;
   try { k.screen && k.screen.getTracks().forEach((t) => t.stop()); } catch {}
   $("#cb-screen").classList.remove("on");
-  ringStop(); ringBackStop(); clearTimeout(k.timeout); clearInterval(k.tick);
+  ringStop(); ringBackStop(); clearTimeout(k.timeout); clearInterval(k.tick); clearTimeout(k.recoT); clearTimeout(k.iceT);
   try { k.stream && k.stream.getTracks().forEach((t) => t.stop()); } catch {}
   try { k.pc && k.pc.close(); } catch {}
   try { k.sh && k.sh.wipe(); } catch {}
@@ -3430,7 +3577,7 @@ function takeNative() {
   } catch {}
   try {
     const l = NATIVE.takeLink ? String(NATIVE.takeLink() || "") : "";
-    if (l) { const o = JSON.parse(l); if (o.add) { if (o.add === S.me.id) toast("That's your own Raazdar ID"); else addContact(o.add).catch((e) => toast(e.message)); } if (o.setup || o.team) takeWorkLinks({ setup: o.setup, team: o.team }); }
+    if (l) { const o = JSON.parse(l); if (o.add) { if (o.add === S.me.id) toast("That's your own Raazdar ID"); else addContact(o.add).catch((e) => toast(e.message)); } if (o.setup || o.team || o.grp) takeWorkLinks({ setup: o.setup, team: o.team, grp: o.grp }); }
   } catch {}
 }
 window.onNativeIntent = () => { if (S && started) takeNative(); };
@@ -4642,14 +4789,15 @@ const packLink = (o) => toB64u(enc.encode(JSON.stringify(o)));
 function unpackLink(s) { try { const o = JSON.parse(new TextDecoder().decode(unb64(String(s).replace(/-/g, "+").replace(/_/g, "/")))); return o && o.v === 1 ? o : null; } catch { return null; } }
 (function grabWorkLinks() { // keep a link safe through sign-up and unlock
   try {
-    const h = location.hash, su = h.match(/[#&]setup=([A-Za-z0-9_-]{20,3000})/), tm = h.match(/[#&]team=([A-Za-z0-9_-]{20,1000})/);
-    if (su) sessionStorage.setItem("rz_setup", su[1]); if (tm) sessionStorage.setItem("rz_team", tm[1]);
-    if (su || tm) history.replaceState(null, "", location.pathname + location.search);
+    const h = location.hash, su = h.match(/[#&]setup=([A-Za-z0-9_-]{20,3000})/), tm = h.match(/[#&]team=([A-Za-z0-9_-]{20,1000})/), gp = h.match(/[#&]grp=([A-Za-z0-9_-]{20,1000})/);
+    if (su) sessionStorage.setItem("rz_setup", su[1]); if (tm) sessionStorage.setItem("rz_team", tm[1]); if (gp) sessionStorage.setItem("rz_grp", gp[1]);
+    if (su || tm || gp) history.replaceState(null, "", location.pathname + location.search);
   } catch {}
 })();
 function takeWorkLinks(extra) {
-  let su = (extra && extra.setup) || "", tm = (extra && extra.team) || "";
-  try { su = su || sessionStorage.getItem("rz_setup") || ""; tm = tm || sessionStorage.getItem("rz_team") || ""; sessionStorage.removeItem("rz_setup"); sessionStorage.removeItem("rz_team"); } catch {}
+  let su = (extra && extra.setup) || "", tm = (extra && extra.team) || "", gp = (extra && extra.grp) || "";
+  try { su = su || sessionStorage.getItem("rz_setup") || ""; tm = tm || sessionStorage.getItem("rz_team") || ""; gp = gp || sessionStorage.getItem("rz_grp") || ""; sessionStorage.removeItem("rz_setup"); sessionStorage.removeItem("rz_team"); sessionStorage.removeItem("rz_grp"); } catch {}
+  if (gp) { const d = unpackLink(gp); setTimeout(() => (d && ID_RE.test(d.a || "") && GID_RE.test(d.g || "") ? groupLinkDialog(d) : toast("That group link is damaged. Ask for a new one")), 700); }
   if (su) { const d = unpackLink(su); setTimeout(() => (d && typeof d.c === "string" ? setupLinkDialog(d) : toast("That setup link is damaged. Ask for a new one")), 700); }
   else if (tm) { const d = unpackLink(tm); setTimeout(() => (d && ID_RE.test(d.a || "") ? teamLinkDialog(d) : toast("That join link is damaged. Ask for a new one")), 700); }
 }
@@ -4990,9 +5138,19 @@ async function gPeer(uid) { // one encrypted connection per other person
   pc.onconnectionstatechange = () => {
     if (!gcall) return;
     if (pc.connectionState === "connected") { if (!gcall.t0) { gcall.t0 = Date.now(); clearTimeout(gcall.timeout); gcall.tick = setInterval(() => { const st = $("#gc-status"); if (st && gcall) st.textContent = `${gcall.joined.size} in call · ${fmtDur((Date.now() - gcall.t0) / 1000)}`; }, 1000); ringBackStop(); } renderGroupTiles(); }
-    if (pc.connectionState === "failed" || pc.connectionState === "closed") { gcall.peers.delete(uid); gcall.joined.delete(uid); renderGroupTiles(); }
+    if (pc.connectionState === "connected") { p.lostAt = 0; clearTimeout(p.dropT); }
+    if (pc.connectionState === "closed") { gcall.peers.delete(uid); gcall.joined.delete(uid); renderGroupTiles(); }
+    if ((pc.connectionState === "failed" || pc.connectionState === "disconnected") && !p.lostAt) { // 7.14: try a new path before giving up on this person
+      p.lostAt = Date.now(); const id = gcall.id;
+      p.dropT = setTimeout(() => { if (gcall && gcall.id === id && p.lostAt && gcall.peers.get(uid) === p) { try { pc.close(); } catch {} gcall.peers.delete(uid); gcall.joined.delete(uid); renderGroupTiles(); } }, 25000);
+      setTimeout(() => { if (gcall && gcall.id === id && p.lostAt) { if (S.me.id < uid) gRestart(uid); else gSig(uid, { t: "iceask", gid: gcall.gid, id }); } }, pc.connectionState === "failed" ? 0 : 2500);
+    }
   };
   return p;
+}
+async function gRestart(uid) {
+  const p = gcall && gcall.peers.get(uid); if (!p || p.pc.signalingState !== "stable") return;
+  try { await p.pc.setLocalDescription(await p.pc.createOffer({ iceRestart: true })); await iceDone(p.pc); if (gcall) gSig(uid, { t: "offer", gid: gcall.gid, id: gcall.id, sdp: p.pc.localDescription.sdp, ...(p.sh ? { pq: 1 } : {}) }); } catch {}
 }
 async function gOffer(uid) {
   const p = await gPeer(uid); await p.pc.setLocalDescription(await p.pc.createOffer()); await iceDone(p.pc);
@@ -5016,6 +5174,7 @@ async function onGroupCallSignal(from, b) {
     if (S.me.id < from && !gcall.peers.has(from)) await gOffer(from); // the smaller ID makes the offer, so each pair connects once
     return;
   }
+  if (b.t === "iceask" && gcall.stream && S.me.id < from) return gRestart(from);
   if (b.t === "offer" && gcall.stream && typeof b.sdp === "string") {
     gcall.joined.add(from); const p = await gPeer(from);
     if (p.sh) p.sh.setOn(b.pq === 1, true); // both sides must have it, or neither uses it

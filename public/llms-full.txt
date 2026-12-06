@@ -74,7 +74,10 @@ Hold the lock for two seconds, or type a duress passcode, and everything on this
 Under pressure, a second passcode opens a harmless decoy account that looks completely real. 
 
 ## Calls, voice, photos & files 
-Encrypted voice and video calls, group calls, voice notes, files up to 25 MB (64 MB with Plus), groups, replies and reactions. Photos are stripped of location data. 
+Encrypted voice and video calls, group calls, voice notes, files up to 25 MB (64 MB with Plus), groups with invite links, replies and reactions. Calls carry on when you switch between Wi-Fi and mobile data. Photos are stripped of location data. 
+
+## Messages that don't get lost 
+Your phone keeps each message until the other phone confirms it arrived. If our server restarts, your app sends again whatever wasn't delivered. Live status . 
 
 ## Scam shield 
 Fake invitation apps and disguised files are blocked, and “Is this safe?” spots India's common scam messages and links. It all runs on your phone. 

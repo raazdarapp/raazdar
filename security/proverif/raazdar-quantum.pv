@@ -1,0 +1,39 @@
+(* Scenario 2: "harvest now, decrypt later" with a future quantum computer.
+   The attacker records everything, and classical crypto is assumed BROKEN: every P-384 private key
+   (identity, prekey, ephemeral) and every ECDSA signing key is known to the attacker.
+   Checks: (1) the first message stays secret thanks to ML-KEM-1024 alone;
+           (2) Bob still can't be fooled into accepting a forged session start, thanks to ML-DSA-87.
+   Assumption (shown here by giving Bob Alice's ML-DSA key directly): Bob pinned Alice's ML-DSA key
+   before the quantum attacker existed (first contact, or a checked safety number). *)
+(* definitions: common.pvl, loaded with -lib common *)
+
+let alice(ika: exponent, aD: sskey, bD: spkey) =
+  in(net, (spk: G, kp: kempk, s1: bitstring, s2: bitstring));
+  if dverify(s2, (B, G2b(spk), P2b(kp)), bD) = true then          (* ECDSA check is worthless here: only ML-DSA counts *)
+  new ek: exponent; new r: coins;
+  out(net, ek);                                                    (* classical broken: ephemeral leaks *)
+  let q = kct(kp, r) in
+  let sk = kdf(exp(spk, ek), exp(spk, ika), kss(kp, r), exp(g, ek)) in
+  let init = (A, B, exp(g, ek), q) in
+  event Sent(A, B, msg);
+  out(net, (exp(g, ek), q, dsign(init, aD), aenc(msg, sk, init))).
+
+let bob(spkx: exponent, ksk: kemsk, bS: sskey, bD: sskey, ikA: G, aD: spkey) =
+  out(net, (exp(g, spkx), kpk(ksk), sign((B, G2b(exp(g, spkx)), P2b(kpk(ksk))), bS), dsign((B, G2b(exp(g, spkx)), P2b(kpk(ksk))), bD)));
+  in(net, (e: G, q: bitstring, ds: bitstring, c: bitstring));
+  let init = (A, B, e, q) in
+  if dverify(ds, init, aD) = true then
+  let ss = kdec(q, ksk) in
+  let sk = kdf(exp(e, spkx), exp(ikA, spkx), ss, e) in
+  let m = adec(c, sk, init) in
+  event Accepted(A, B, m).
+
+query attacker(msg).
+query m: bitstring; event(Accepted(A, B, m)) ==> event(Sent(A, B, m)).
+
+process
+  new ika: exponent; new aS: sskey; new aD: sskey;
+  new bS: sskey; new bD: sskey; new spkx: exponent; new ksk: kemsk;
+  out(net, (exp(g, ika), vk(aS), dvk(aD), vk(bS), dvk(bD)));
+  out(net, (ika, aS, bS, spkx));                                   (* all classical secrets known *)
+  ( (!alice(ika, aD, dvk(bD))) | (!bob(spkx, ksk, bS, bD, exp(g, ika), dvk(aD))) )

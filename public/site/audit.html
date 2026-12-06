@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en-IN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Raazdar Security Audits and Testing</title>
+<meta name="description" content="Every security check on Raazdar: internal assessment, attack suites, a ProVerif model, fuzzing and a bug bounty. Independent audit: not yet, and we say so." />
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />
+<link rel="canonical" href="https://raazdar.app/audit" />
+<meta name="theme-color" content="#09090a" />
+<meta name="referrer" content="strict-origin-when-cross-origin" />
+<meta property="og:type" content="website" />
+<meta property="og:site_name" content="Raazdar" />
+<meta property="og:locale" content="en_IN" />
+<meta property="og:url" content="https://raazdar.app/audit" />
+<meta property="og:title" content="Raazdar Security Audits and Testing" />
+<meta property="og:description" content="Every security check on Raazdar: internal assessment, attack suites, a ProVerif model, fuzzing and a bug bounty. Independent audit: not yet, and we say so." />
+<meta property="og:image" content="https://raazdar.app/site/img/og.png" />
+<meta property="og:image:width" content="1200" />
+<meta property="og:image:height" content="630" />
+<meta property="og:image:alt" content="Raazdar: private messaging with no phone number" />
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="twitter:title" content="Raazdar Security Audits and Testing" />
+<meta name="twitter:description" content="Every security check on Raazdar: internal assessment, attack suites, a ProVerif model, fuzzing and a bug bounty. Independent audit: not yet, and we say so." />
+<meta name="twitter:image" content="https://raazdar.app/site/img/og.png" />
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Organization", "@id": "https://raazdar.app/#org", "name": "Hyperviz Labs", "brand": {"@type": "Brand", "name": "Raazdar"}, "url": "https://raazdar.app", "logo": "https://raazdar.app/icon-192.png", "address": {"@type": "PostalAddress", "addressLocality": "Ludhiana", "addressRegion": "Punjab", "addressCountry": "IN"}, "email": "privacy@raazdar.app", "contactPoint": {"@type": "ContactPoint", "email": "privacy@raazdar.app", "contactType": "customer support", "areaServed": "IN", "availableLanguage": ["en", "hi"]}, "founder": {"@type": "Person", "name": "Mohit Sharma"}, "alternateName": "Raazdar (Hyperviz Labs)", "knowsAbout": ["end-to-end encryption", "private messaging", "post-quantum cryptography"], "sameAs": ["https://github.com/raazdarapp/raazdar", "https://www.instagram.com/raazdarapp/"]}, {"@type": "WebSite", "@id": "https://raazdar.app/#site", "name": "Raazdar", "url": "https://raazdar.app"}, {"@type": "SoftwareApplication", "@id": "https://raazdar.app/#app", "name": "Raazdar", "sameAs": ["https://www.wikidata.org/wiki/Q142340984"], "applicationCategory": "CommunicationApplication", "operatingSystem": "iOS, Android, Windows, macOS, Linux, Web", "url": "https://raazdar.app", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "INR"}}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Raazdar", "item": "https://raazdar.app/"}, {"@type": "ListItem", "position": 2, "name": "Audits", "item": "https://raazdar.app/audit"}]}]}</script>
+<link rel="icon" href="/icon.svg" />
+<link rel="apple-touch-icon" href="/icon-180.png" />
+<link rel="stylesheet" href="/site/site.css" />
+<script src="/site/site.js"></script>
+</head>
+<body>
+<header class="hdr">
+  <div class="wrap">
+    <a class="brand" href="/"><img src="/icon.svg" alt="" />Raazdar</a>
+    <nav class="nav"><a href="/features">Features</a><a href="/security">Security</a><a href="/for-business">For firms</a><a href="/plus">Pricing</a><a href="/download">Download</a><a href="/faq">FAQ</a></nav>
+    <div class="hdr-cta"><a class="lang-link" href="/hi" hreflang="hi">हिन्दी</a><a class="btn ghost sm" href="/signin">Sign in</a><a class="btn gold sm" href="/signin" data-open>Open Raazdar</a></div>
+    <button class="burger" id="burger" aria-label="Menu" aria-expanded="false"><svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+  </div>
+</header>
+<div class="mnav" id="mnav"><a href="/features">Features</a><a href="/security">Security</a><a href="/for-business">For firms</a><a href="/plus">Pricing</a><a href="/download">Download</a><a href="/faq">FAQ</a><a href="/about">About</a><a href="/privacy">Privacy</a><a href="/contact">Contact</a><a class="lang-link" href="/hi" hreflang="hi">हिन्दी</a><a class="btn gold" href="/signin" data-open>Open Raazdar</a></div>
+<main>
+
+<section class="phead"><div class="wrap"><span class="eyebrow">Security</span><h1>How Raazdar is checked</h1><p>What has been tested, by whom, and what's still to come. We say plainly what hasn't been done yet.</p></div></section>
+<div class="prose">
+<table><thead><tr><th>Check</th><th>Status</th></tr></thead><tbody>
+<tr><td>Internal security assessment (Nov 2026): server, apps, calls</td><td class="yes">Done · 0 critical left · <a href="https://github.com/raazdarapp/raazdar/tree/main/security">results</a></td></tr>
+<tr><td>Automated attack suites (server, client, man-in-the-middle by a hostile server)</td><td class="yes">Run before every release</td></tr>
+<tr><td>Formal model of the session start in ProVerif (secrecy, forward secrecy, authentication)</td><td class="yes">Published · <a href="https://github.com/raazdarapp/raazdar/tree/main/security/proverif">model</a></td></tr>
+<tr><td>Fuzzing the server with malformed and hostile messages</td><td class="yes">Run before every release</td></tr>
+<tr><td>Public bug bounty</td><td class="yes"><a href="/bug-bounty">Open</a></td></tr>
+<tr><td>Independent audit by an outside security firm</td><td class="no">Not yet. The scope is ready and will be published with the full report</td></tr>
+</tbody></table>
+<h2>Why we say “not yet”</h2>
+<p>An app that only checks itself can miss what an outsider would find. Until an independent firm has reviewed Raazdar, we don't call it “audited”. When the review is done, the full report goes here, including anything they found.</p>
+<h2>Check it yourself</h2>
+<p>The code is open: <a href="https://github.com/raazdarapp/raazdar">github.com/raazdarapp/raazdar</a>. The <a href="/whitepaper">whitepaper</a> explains each piece, and the <a href="/security#inventory">key inventory</a> lists every algorithm.</p>
+</div>
+
+</main>
+<footer class="ftr">
+  <div class="wrap">
+    <div class="cols">
+      <div><a class="brand" href="/"><img src="/icon.svg" alt="" />Raazdar</a><p>Private messaging with no phone number, no email and no name. Built in India for the Digital Personal Data Protection Act, 2023.</p></div>
+      <div><h5>Product</h5><a href="/features">Features</a><a href="/security">Security</a><a href="/quantum">Post-quantum</a><a href="/plus">Pricing</a><a href="/download">Download</a><a href="/changelog">What's new</a></div>
+      <div><h5>Use cases</h5><a href="/whatsapp-alternative">WhatsApp alternative</a><a href="/scam-check">Scam message checker</a><a href="/for-business">For law &amp; CA firms</a><a href="/private">For families &amp; family offices</a><a href="/hi">हिन्दी में Raazdar</a></div>
+      <div><h5>Company</h5><a href="/about">About &amp; our promises</a><a href="/transparency">Transparency report</a><a href="/press">Press kit</a><a href="/status">Status</a><a href="/bug-bounty">Bug bounty</a><a href="/audit">Audits</a><a href="/faq">FAQ</a><a href="/contact">Contact &amp; grievances</a><a href="/report">Report a problem</a></div>
+      <div><h5>Legal</h5><a href="/privacy">Privacy notice</a><a href="/hi/privacy">गोपनीयता सूचना (हिन्दी)</a><a href="/terms">Terms of use</a><a href="/law-enforcement">Law enforcement requests</a><a href="/child-safety">Child safety</a><a href="/contact#grievance">Grievance officer</a></div>
+    </div>
+    <div class="bottom"><span>© 2026 {{COMPANY}}. All rights reserved.</span><span>No cookies · No trackers · No ads</span></div>
+  </div>
+</footer>
+</body>
+</html>

@@ -57,9 +57,14 @@ function save() {
 const RUN_DIR = process.env.RUNTIME_DIRECTORY ? process.env.RUNTIME_DIRECTORY.split(":")[0] : null;
 const HANDOVER = RUN_DIR && path.join(RUN_DIR, "handover.json");
 if (!persistent && HANDOVER) {
-  try { const h = JSON.parse(fs.readFileSync(HANDOVER, "utf8")); if (h && h.users && h.queue) db = { users: h.users, queue: h.queue }; } catch {}
+  try { const h = JSON.parse(fs.readFileSync(HANDOVER, "utf8")); if (h && h.users && h.queue) db = { users: h.users, queue: h.queue, ...(h.epoch ? { epoch: h.epoch } : {}) }; } catch {}
   try { fs.unlinkSync(HANDOVER); } catch {}
 }
+// The waiting-message "epoch": the same as long as the queue survives (handover, or a disk file).
+// If the server lost its queue (crash, reboot), the epoch changes and apps quietly send again
+// whatever the other phone hasn't confirmed yet (7.14).
+if (!db.epoch || typeof db.epoch !== "string") db.epoch = crypto.randomBytes(9).toString("base64url");
+const STARTED = Date.now();
 function handover() {
   if (!persistent && HANDOVER) { try { fs.writeFileSync(HANDOVER, JSON.stringify(db), { mode: 0o600 }); } catch {} }
   process.exit(0);
@@ -581,7 +586,7 @@ const SITE_PAGES = { "/private": "private.html", "/": "index.html", "/features":
   "/privacy": "privacy.html", "/terms": "terms.html", "/contact": "contact.html", "/signin": "signin.html",
   "/about": "about.html", "/transparency": "transparency.html", "/changelog": "changelog.html", "/press": "press.html",
   "/hi": "hi-index.html", "/hi/faq": "hi-faq.html", "/hi/privacy": "hi-privacy.html", "/plus": "plus.html", "/pricing": "plus.html", "/work": "for-business.html",
-  "/whatsapp-alternative": "whatsapp-alternative.html", "/scam-check": "scam-check.html", "/for-business": "for-business.html", "/whitepaper": "whitepaper.html", "/law-enforcement": "law-enforcement.html", "/child-safety": "child-safety.html", "/report": "report.html" };
+  "/whatsapp-alternative": "whatsapp-alternative.html", "/scam-check": "scam-check.html", "/for-business": "for-business.html", "/whitepaper": "whitepaper.html", "/law-enforcement": "law-enforcement.html", "/child-safety": "child-safety.html", "/report": "report.html", "/status": "status.html", "/bug-bounty": "bug-bounty.html", "/audit": "audit.html" };
 // Operator details (company, grievance officer…) live in public/site/config.json and fill {{TOKENS}} in the pages.
 function siteConfig() { try { return JSON.parse(fs.readFileSync(path.join(PUBLIC_DIR, "site", "config.json"), "utf8")); } catch { return {}; } }
 function sendFile(res, file, code = 200) {
@@ -1098,6 +1103,10 @@ const server = http.createServer(async (req, res) => {
       const okMem = !memTight();
       return sendJson(res, okMem ? 200 : 503, { ok: okMem });
     }
+    if (req.method === "GET" && url.pathname === "/api/status") { // public status page: only coarse health, nothing about users
+      res.setHeader("Cache-Control", "no-store");
+      return sendJson(res, 200, { messaging: !memTight(), calls: !!(process.env.TURN_SECRET && process.env.TURN_HOST), push: !!(vapid && vapid.pub), upH: Math.floor((Date.now() - STARTED) / 3600e3) });
+    }
     if (req.method === "GET" && url.pathname.startsWith("/dl/")) return dlRedirect(res, url.pathname.slice(4)); // direct app downloads
     if (req.method === "GET" && url.pathname === "/api/vapid") return sendJson(res, 200, { key: vapid.pub });
     if (req.method === "GET" && url.pathname === "/api/pass-key") { // public key that signs Plus/Work passes: lets anyone check a Work confidentiality record
@@ -1110,7 +1119,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === "GET" && url.pathname === "/.well-known/security.txt") { // RFC 9116: how to report a vulnerability
       res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "max-age=86400" });
-      return res.end("Contact: mailto:privacy@raazdar.app\nExpires: 2027-11-30T00:00:00.000Z\nPreferred-Languages: en, hi\nPolicy: https://github.com/raazdarapp/raazdar/blob/main/SECURITY.md\nCanonical: https://raazdar.app/.well-known/security.txt\n");
+      return res.end("Contact: mailto:privacy@raazdar.app\nExpires: 2027-11-30T00:00:00.000Z\nPreferred-Languages: en, hi\nPolicy: https://raazdar.app/bug-bounty\nAcknowledgments: https://raazdar.app/bug-bounty#thanks\nCanonical: https://raazdar.app/.well-known/security.txt\n");
     }
     if (req.method === "POST" && url.pathname === "/api/move") {
       const tok = takeToken(req, "move"); if (!tok) return sendJson(res, 401, { error: "upload token required" });
@@ -1233,7 +1242,7 @@ wss.on("connection", (ws) => {
       if (!online.has(addr)) online.set(addr, new Set());
       online.get(addr).add(ws);
       const mine = dev ? u.devs[dev].spk : u.spk;
-      ws.send(JSON.stringify({ t: "ready", spk: mine && mine.id, ...(u.dl ? { dl: u.dl } : {}), ...(u.staff ? { staff: true, server: isPrivate() ? String(plans.priv.name || "") : "" } : {}) }));
+      ws.send(JSON.stringify({ t: "ready", spk: mine && mine.id, ep: db.epoch, ...(u.dl ? { dl: u.dl } : {}), ...(u.staff ? { staff: true, server: isPrivate() ? String(plans.priv.name || "") : "" } : {}) }));
       for (const q of db.queue[addr] || []) ws.send(JSON.stringify({ t: "msg", mid: q.mid, env: q.env }));
       await plansReady; legacyPush(ws, id); // legacy letters released to this person
       return;
@@ -1285,7 +1294,7 @@ wss.on("connection", (ws) => {
       if (secret && host) {
         const username = Math.floor(Date.now() / 1000 + 6 * 3600) + ":gc";
         const credential = crypto.createHmac("sha1", secret).update(username).digest("base64");
-        return ws.send(JSON.stringify({ t: "turn", relay: true, iceServers: [{ urls: [`turn:${host}:3478?transport=udp`, `turn:${host}:3478?transport=tcp`], username, credential }] }));
+        return ws.send(JSON.stringify({ t: "turn", relay: true, iceServers: [{ urls: [`turn:${host}:3478?transport=udp`, `turn:${host}:3478?transport=tcp`, ...(/^\d{2,5}$/.test(process.env.TURN_TLS_PORT || "") ? [`turns:${host}:${process.env.TURN_TLS_PORT}?transport=tcp`] : [])], username, credential }] }));
       }
       if (process.env.CALLS_INSECURE_TEST === "1") return ws.send(JSON.stringify({ t: "turn", relay: false, iceServers: [] })); // local testing only
       return ws.send(JSON.stringify({ t: "turn", error: "calls not set up" }));

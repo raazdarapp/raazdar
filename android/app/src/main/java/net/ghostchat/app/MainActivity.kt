@@ -73,6 +73,7 @@ class MainActivity : Activity() {
         val frag = d.encodedFragment ?: ""
         Regex("(?:^|&)setup=([A-Za-z0-9_-]{20,3000})").find(frag)?.let { o.put("setup", it.groupValues[1]) }
         Regex("(?:^|&)team=([A-Za-z0-9_-]{20,1000})").find(frag)?.let { o.put("team", it.groupValues[1]) }
+        Regex("(?:^|&)grp=([A-Za-z0-9_-]{20,1000})").find(frag)?.let { o.put("grp", it.groupValues[1]) } // group invite link
         if (o.length() == 0) return false
         pendingLink = o.toString(); return true
     }

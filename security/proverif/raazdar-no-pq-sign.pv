@@ -1,0 +1,34 @@
+(* Scenario 3 (sanity check): same as scenario 2, but WITHOUT the ML-DSA-87 co-signatures (apps before 7.13).
+   ProVerif should FIND an attack on authentication here. That shows the model is sharp enough to
+   catch a real weakness, and why 7.13 added ML-DSA-87. Secrecy fails too: with ECDSA forgeable, the
+   attacker swaps in a prekey bundle with its OWN ML-KEM key, so Alice encrypts to the attacker. *)
+(* definitions: common.pvl, loaded with -lib common *)
+
+let alice(ika: exponent, bS: spkey) =
+  in(net, (spk: G, kp: kempk, s1: bitstring));
+  if verify(s1, (B, G2b(spk), P2b(kp)), bS) = true then
+  new ek: exponent; new r: coins;
+  out(net, ek);
+  let q = kct(kp, r) in
+  let sk = kdf(exp(spk, ek), exp(spk, ika), kss(kp, r), exp(g, ek)) in
+  let init = (A, B, exp(g, ek), q) in
+  event Sent(A, B, msg);
+  out(net, (exp(g, ek), q, aenc(msg, sk, init))).
+
+let bob(spkx: exponent, ksk: kemsk, bS: sskey, ikA: G) =
+  out(net, (exp(g, spkx), kpk(ksk), sign((B, G2b(exp(g, spkx)), P2b(kpk(ksk))), bS)));
+  in(net, (e: G, q: bitstring, c: bitstring));
+  let init = (A, B, e, q) in
+  let ss = kdec(q, ksk) in
+  let sk = kdf(exp(e, spkx), exp(ikA, spkx), ss, e) in
+  let m = adec(c, sk, init) in
+  event Accepted(A, B, m).
+
+query attacker(msg).
+query m: bitstring; event(Accepted(A, B, m)) ==> event(Sent(A, B, m)).
+
+process
+  new ika: exponent; new aS: sskey; new bS: sskey; new spkx: exponent; new ksk: kemsk;
+  out(net, (exp(g, ika), vk(aS), vk(bS), kpk(ksk)));
+  out(net, (ika, aS, bS, spkx));
+  ( (!alice(ika, vk(bS))) | (!bob(spkx, ksk, bS, exp(g, ika))) )

@@ -1,0 +1,39 @@
+(* Scenario 1: normal attacker that controls the server and the network.
+   Phase 1 (after the chat started): both people's long-term identity keys are stolen.
+   Checks: (1) the first message stays secret, even after the theft (forward secrecy);
+           (2) if Bob accepts a message as Alice's, Alice really sent it.
+   Run: proverif -lib common raazdar-handshake.pv *)
+(* definitions: common.pvl, loaded with -lib common *)
+
+let alice(ika: exponent, aS: sskey, aD: sskey, bS: spkey, bD: spkey) =
+  (* the server hands over Bob's prekey bundle; Alice checks both signatures with Bob's pinned keys *)
+  in(net, (spk: G, kp: kempk, s1: bitstring, s2: bitstring));
+  if verify(s1, (B, G2b(spk), P2b(kp)), bS) = true then
+  if dverify(s2, (B, G2b(spk), P2b(kp)), bD) = true then
+  new ek: exponent; new r: coins;
+  let q = kct(kp, r) in
+  let sk = kdf(exp(spk, ek), exp(spk, ika), kss(kp, r), exp(g, ek)) in
+  let init = (A, B, exp(g, ek), q) in
+  event Sent(A, B, msg);
+  out(net, (exp(g, ek), q, dsign(init, aD), aenc(msg, sk, init))).
+
+let bob(spkx: exponent, ksk: kemsk, bS: sskey, bD: sskey, ikA: G, aD: spkey) =
+  out(net, (exp(g, spkx), kpk(ksk), sign((B, G2b(exp(g, spkx)), P2b(kpk(ksk))), bS), dsign((B, G2b(exp(g, spkx)), P2b(kpk(ksk))), bD)));
+  in(net, (e: G, q: bitstring, ds: bitstring, c: bitstring));
+  let init = (A, B, e, q) in
+  if dverify(ds, init, aD) = true then        (* 7.13: session start co-signed with Alice's pinned ML-DSA-87 key *)
+  let ss = kdec(q, ksk) in
+  let sk = kdf(exp(e, spkx), exp(ikA, spkx), ss, e) in
+  let m = adec(c, sk, init) in
+  event Accepted(A, B, m).
+
+query attacker(msg).
+query m: bitstring; event(Accepted(A, B, m)) ==> event(Sent(A, B, m)).
+
+process
+  new ika: exponent; new aS: sskey; new aD: sskey;
+  new bS: sskey; new bD: sskey; new spkx: exponent; new ksk: kemsk;
+  out(net, (exp(g, ika), vk(aS), dvk(aD), vk(bS), dvk(bD)));    (* public keys are public *)
+  ( (!alice(ika, aS, aD, vk(bS), dvk(bD)))
+  | (!bob(spkx, ksk, bS, bD, exp(g, ika), dvk(aD)))
+  | (phase 1; out(net, (ika, aS, aD, bS, bD))) )                 (* later: identity keys stolen *)

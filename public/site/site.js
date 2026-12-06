@@ -173,3 +173,22 @@ document.addEventListener("DOMContentLoaded", function () {
     set();
   });
 });
+
+// /status: ask the server directly (only coarse health, nothing about users)
+document.addEventListener("DOMContentLoaded", function () {
+  var m = document.getElementById("st-msg"); if (!m) return;
+  function put(id, ok, yes, no) { var e = document.getElementById(id); e.textContent = ok ? yes : no; e.className = ok ? "yes" : "no"; }
+  function check() {
+    fetch("/api/status", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (j) {
+      put("st-msg", j.messaging, "✓ Working", "Busy: messages are waiting on phones and will be sent");
+      put("st-call", j.calls, "✓ Working", "Not available on this server");
+      put("st-push", j.push, "✓ Working", "Not available");
+      var h = +j.upH || 0; document.getElementById("st-up").textContent = h < 1 ? "less than an hour" : h < 48 ? h + " hours" : Math.floor(h / 24) + " days";
+      document.getElementById("st-when").textContent = "Checked " + new Date().toLocaleTimeString() + ". Refreshes every minute.";
+    }).catch(function () {
+      put("st-msg", false, "", "Can't reach the server right now. Your messages wait on your phone and go when it's back.");
+      document.getElementById("st-when").textContent = "Checked " + new Date().toLocaleTimeString() + ".";
+    });
+  }
+  check(); setInterval(check, 60000);
+});
