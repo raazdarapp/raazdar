@@ -161,6 +161,7 @@ HOST=0.0.0.0 npm start      # http://localhost:3000
 - `public/app.js`: client and all cryptography
 - `public/pq.js`: ML-KEM-768 from `@noble/post-quantum` (MIT, audited library), bundled
 - `public/callshield.js`: the post-quantum call shield worker (AES-256-GCM on every encoded audio/video frame, per-call key sent inside the ML-KEM-768 hybrid messages). Android WebViews without worker support run the same code on the main thread (createEncodedStreams).
+- `public/pq2.js`: ML-KEM-1024 and Argon2id from `@noble/post-quantum` and `@noble/hashes` (MIT, audited). Rebuild: `tools/build-pq2.sh`.
 - `deploy/setup-onion.sh`, `deploy/torrc`: VPS onion install
 - `Dockerfile`, `docker-compose.yml`, `deploy/tor/`: Docker onion install
 

@@ -106,9 +106,16 @@ const powOk = (sign, pow) => {
 let queueBytes = 0; // total bytes waiting in all queues
 const dropRate = new Map(); // recipient -> {t, n}
 const validSpk = (s) => s && typeof s.id === "string" && /^[A-Za-z0-9_-]{4,24}$/.test(s.id) && unb64(s.pub).length === RAW_LEN && unb64(s.kem).length === KEM_LEN && typeof s.sig === "string";
-// prekey = classic P-384 key + post-quantum ML-KEM-768 key, both signed by the identity key
-const spkOk = (signRaw, s) => validSpk(s) && verify(signRaw, s.sig, concat(new TextEncoder().encode(s.id), unb64(s.pub), unb64(s.kem)));
-const pubSpk = (s) => ({ id: s.id, pub: s.pub, kem: s.kem, sig: s.sig });
+// prekey = classic P-384 key + post-quantum ML-KEM-768 key (+ ML-KEM-1024 since 7.12), all signed by the identity key
+// since 7.12 a prekey may also carry an ML-KEM-1024 key (kem2), signed together with the rest (sig2)
+const KEM2_LEN = 1568;
+const spkOk = async (signRaw, s) => {
+  if (!validSpk(s) || !(await verify(signRaw, s.sig, concat(new TextEncoder().encode(s.id), unb64(s.pub), unb64(s.kem))))) return false;
+  if (s.kem2 === undefined && s.sig2 === undefined) return true;
+  if (typeof s.kem2 !== "string" || typeof s.sig2 !== "string" || unb64(s.kem2).length !== KEM2_LEN) return false;
+  return verify(signRaw, s.sig2, concat(new TextEncoder().encode("rzspk2|" + s.id), unb64(s.pub), unb64(s.kem), unb64(s.kem2)));
+};
+const pubSpk = (s) => ({ id: s.id, pub: s.pub, kem: s.kem, sig: s.sig, ...(typeof s.kem2 === "string" ? { kem2: s.kem2, sig2: s.sig2 } : {}) });
 
 // ---------- linked devices (v7.9) ----------
 // One Raazdar ID can be open on up to 4 more devices (a computer, a tablet). They share the ID's identity
@@ -674,7 +681,7 @@ const server = http.createServer(async (req, res) => {
       savePlans(); return sendJson(res, 200, { vid, next: Date.now() + every * LEG_DAY });
     }
     if (req.method === "POST" && url.pathname === "/api/register") {
-      const { sign, ecdh, sig, spk, pow, consent, invite } = await readBody(req);
+      const { sign, ecdh, sig, spk, pow, consent, invite, ikem, isig } = await readBody(req, 16384);
       await plansReady;
       const signRaw = unb64(sign), ecdhRaw = unb64(ecdh);
       if (signRaw.length !== RAW_LEN || ecdhRaw.length !== RAW_LEN) return sendJson(res, 400, { error: "bad request" });
@@ -693,15 +700,17 @@ const server = http.createServer(async (req, res) => {
       }
       // DPDP Act s.6(10): keep a record of which privacy-notice version this anonymous ID consented to, and when
       const rec = consent && typeof consent.v === "string" && /^[\w.-]{1,20}$/.test(consent.v) && Number.isFinite(+consent.ts) ? { v: consent.v, ts: +consent.ts } : undefined;
-      if (!u) { db.users[id] = { sign, ecdh, sig, spk: pubSpk(spk), ...(rec ? { consent: rec } : {}) }; if (plans) { dayRec().ids++; dailyDirty = true; } }
-      else if (u.sign === sign) { u.ecdh = ecdh; u.sig = sig; u.spk = pubSpk(spk); if (rec) u.consent = rec; }
+      // long-term ML-KEM-1024 identity key (7.12), signed by the identity key: used for letters that must open months later
+      const ik = typeof ikem === "string" && typeof isig === "string" && unb64(ikem).length === KEM2_LEN && (await verify(signRaw, isig, concat(new TextEncoder().encode("rzikem1|"), unb64(ikem)))) ? { ikem, isig } : {};
+      if (!u) { db.users[id] = { sign, ecdh, sig, spk: pubSpk(spk), ...ik, ...(rec ? { consent: rec } : {}) }; if (plans) { dayRec().ids++; dailyDirty = true; } }
+      else if (u.sign === sign) { u.ecdh = ecdh; u.sig = sig; u.spk = pubSpk(spk); Object.assign(u, ik); if (rec) u.consent = rec; }
       if (inv) { inv[1].used = Date.now(); if (inv[1].role === "staff") db.users[id].staff = true; memberAdd(id, inv[1].role === "staff"); savePlans(); save(); }
       else if (isPrivate()) { if (!isMember(id)) { memberAdd(id, false); savePlans(); } if (wasStaff(id) && !db.users[id].staff) { db.users[id].staff = true; save(); } } // a member re-registering after a reboot or a move // which ID used which invite is deliberately not recorded; only that a staff invite makes a staff ID
       save();
       return sendJson(res, 200, { id });
     }
     if (req.method === "POST" && url.pathname === "/api/device") { // a linked device registers its own prekey
-      const { sign, ecdh, sig, pow, dl, dev, spk } = await readBody(req);
+      const { sign, ecdh, sig, pow, dl, dev, spk } = await readBody(req, 16384);
       const signRaw = unb64(sign), ecdhRaw = unb64(ecdh);
       if (signRaw.length !== RAW_LEN || ecdhRaw.length !== RAW_LEN || typeof dev !== "string" || !DEV_RE.test(dev)) return sendJson(res, 400, { error: "bad request" });
       if (!(await verify(signRaw, sig, ecdhRaw)) || !(await devSpkOk(signRaw, spk, dev))) return sendJson(res, 400, { error: "bad request" });
@@ -1111,7 +1120,7 @@ const server = http.createServer(async (req, res) => {
       if (!u) return sendJson(res, 404, { error: "not found" });
       const devs = {};
       if (u.dl) for (const d of u.dl.devs) if (u.devs && u.devs[d] && u.devs[d].spk) devs[d] = u.devs[d].spk;
-      return sendJson(res, 200, { id, sign: u.sign, ecdh: u.ecdh, sig: u.sig, spk: u.spk || null, ...(u.dl ? { dl: u.dl, devs } : {}), ...(u.staff ? { staff: true } : {}) });
+      return sendJson(res, 200, { id, sign: u.sign, ecdh: u.ecdh, sig: u.sig, spk: u.spk || null, ...(u.ikem ? { ikem: u.ikem, isig: u.isig } : {}), ...(u.dl ? { dl: u.dl, devs } : {}), ...(u.staff ? { staff: true } : {}) });
     }
     // Panic. POST /wipe tells the browser to delete EVERYTHING this site stored (storage, cache, cookies,
     // service workers). It needs a custom header, which other websites cannot send (VAPT fix H14), so a

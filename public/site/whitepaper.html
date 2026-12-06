@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>Raazdar Protocol Whitepaper: Encryption &amp; Blind Codes</title>
-<meta name="description" content="The Raazdar protocol in full: P-384 and ML-KEM-768 hybrid key exchange, double ratchet, sealed sender, relay-only calls, safety numbers and blind Plus codes." />
+<meta name="description" content="The Raazdar protocol in full: P-384 and ML-KEM-1024 hybrid key exchange, double ratchet, sealed sender, relay-only calls, safety numbers and blind Plus codes." />
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />
 <link rel="canonical" href="https://raazdar.app/whitepaper" />
 <meta name="theme-color" content="#09090a" />
@@ -14,14 +14,14 @@
 <meta property="og:locale" content="en_IN" />
 <meta property="og:url" content="https://raazdar.app/whitepaper" />
 <meta property="og:title" content="Raazdar Protocol Whitepaper: Encryption &amp; Blind Codes" />
-<meta property="og:description" content="The Raazdar protocol in full: P-384 and ML-KEM-768 hybrid key exchange, double ratchet, sealed sender, relay-only calls, safety numbers and blind Plus codes." />
+<meta property="og:description" content="The Raazdar protocol in full: P-384 and ML-KEM-1024 hybrid key exchange, double ratchet, sealed sender, relay-only calls, safety numbers and blind Plus codes." />
 <meta property="og:image" content="https://raazdar.app/site/img/og.png" />
 <meta property="og:image:width" content="1200" />
 <meta property="og:image:height" content="630" />
 <meta property="og:image:alt" content="Raazdar: private messaging with no phone number" />
 <meta name="twitter:card" content="summary_large_image" />
 <meta name="twitter:title" content="Raazdar Protocol Whitepaper: Encryption &amp; Blind Codes" />
-<meta name="twitter:description" content="The Raazdar protocol in full: P-384 and ML-KEM-768 hybrid key exchange, double ratchet, sealed sender, relay-only calls, safety numbers and blind Plus codes." />
+<meta name="twitter:description" content="The Raazdar protocol in full: P-384 and ML-KEM-1024 hybrid key exchange, double ratchet, sealed sender, relay-only calls, safety numbers and blind Plus codes." />
 <meta name="twitter:image" content="https://raazdar.app/site/img/og.png" />
 <script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Organization", "@id": "https://raazdar.app/#org", "name": "Hyperviz Labs", "brand": {"@type": "Brand", "name": "Raazdar"}, "url": "https://raazdar.app", "logo": "https://raazdar.app/icon-192.png", "address": {"@type": "PostalAddress", "addressLocality": "Ludhiana", "addressRegion": "Punjab", "addressCountry": "IN"}, "email": "privacy@raazdar.app", "contactPoint": {"@type": "ContactPoint", "email": "privacy@raazdar.app", "contactType": "customer support", "areaServed": "IN", "availableLanguage": ["en", "hi"]}, "founder": {"@type": "Person", "name": "Mohit Sharma"}, "alternateName": "Raazdar (Hyperviz Labs)", "knowsAbout": ["end-to-end encryption", "private messaging", "post-quantum cryptography"], "sameAs": ["https://github.com/raazdarapp/raazdar", "https://www.instagram.com/raazdarapp/"]}, {"@type": "WebSite", "@id": "https://raazdar.app/#site", "name": "Raazdar", "url": "https://raazdar.app"}, {"@type": "SoftwareApplication", "@id": "https://raazdar.app/#app", "name": "Raazdar", "sameAs": ["https://www.wikidata.org/wiki/Q142340984"], "applicationCategory": "CommunicationApplication", "operatingSystem": "iOS, Android, Windows, macOS, Linux, Web", "url": "https://raazdar.app", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "INR"}}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Raazdar", "item": "https://raazdar.app/"}, {"@type": "ListItem", "position": 2, "name": "Protocol whitepaper", "item": "https://raazdar.app/whitepaper"}]}]}</script>
 <link rel="icon" href="/icon.svg" />
@@ -48,7 +48,7 @@
 <ol class="toc"><li><a href="#goals">Goals</a></li><li><a href="#ids">Identity and IDs</a></li><li><a href="#prekeys">Prekeys</a></li><li><a href="#session">Starting a conversation</a></li><li><a href="#ratchet">Double ratchet</a></li><li><a href="#sealed">Sealed sender envelope</a></li><li><a href="#transport">Delivery</a></li><li><a href="#files">Files</a></li><li><a href="#calls">Calls</a></li><li><a href="#verify">Safety numbers and call codes</a></li><li><a href="#device">On the device</a></li><li><a href="#server">The server</a></li><li><a href="#codes">Blind Plus codes</a></li><li><a href="#limits">Known limitations</a></li></ol>
 
 <h2 id="goals">1. Goals</h2>
-<p>Only the people in a conversation can read it. The server learns as little as possible: not who you are, not what you say, and not who is talking to whom. A server that turns hostile can stop delivering messages but cannot read them, forge them, or silently put itself in the middle. All primitives are standard and run through the browser's WebCrypto, except ML-KEM-768 and the blind-code curve maths, which use audited open-source libraries bundled with the app.</p>
+<p>Only the people in a conversation can read it. The server learns as little as possible: not who you are, not what you say, and not who is talking to whom. A server that turns hostile can stop delivering messages but cannot read them, forge them, or silently put itself in the middle. All primitives are standard and run through the browser's WebCrypto, except ML-KEM-768, ML-KEM-1024, Argon2id and the blind-code curve maths, which use audited open-source libraries bundled with the app.</p>
 
 <h2 id="ids">2. Identity and IDs</h2>
 <ul>
@@ -59,16 +59,16 @@
 </ul>
 
 <h2 id="prekeys">3. Prekeys</h2>
-<p>Each device publishes a <b>signed prekey</b>: an ECDH P-384 key together with an <b>ML-KEM-768</b> (NIST FIPS 203) encapsulation key, both signed with the identity key over <code>id ‖ ecdh_pub ‖ kem_pub</code>. It rotates every 24 hours; old prekey private keys are destroyed after 9 days. There are no one-time prekeys; the sender's fresh ephemeral key and the ratchet provide per-session freshness.</p>
+<p>Each device publishes a <b>signed prekey</b>: an ECDH P-384 key together with an <b>ML-KEM-1024</b> and an <b>ML-KEM-768</b> (NIST FIPS 203) encapsulation key. The identity key signs <code>id ‖ ecdh_pub ‖ kem768_pub</code> and, separately, <code>"rzspk2|" ‖ id ‖ ecdh_pub ‖ kem768_pub ‖ kem1024_pub</code>. Senders use ML-KEM-1024 whenever it is present and correctly signed; the 768 key exists only so apps older than 7.12 keep working. Once a contact has shown an ML-KEM-1024 key, a bundle without one is refused as possible tampering, so a server can't quietly downgrade a conversation. It rotates every 24 hours; old prekey private keys are destroyed after 9 days. There are no one-time prekeys; the sender's fresh ephemeral key and the ratchet provide per-session freshness.</p>
 
 <h2 id="session">4. Starting a conversation</h2>
 <p>To start a session with Bob, Alice fetches and verifies his key bundle, then computes:</p>
 <pre>e        = fresh ECDH P-384 key pair (Alice)
 dh1      = ECDH(e, Bob.prekey)
 dh2      = ECDH(Alice.identity_dh, Bob.prekey)
-(ct, ss) = ML-KEM-768.Encaps(Bob.prekey_kem)
+(ct, ss) = ML-KEM-1024.Encaps(Bob.prekey_kem1024)
 SK       = HKDF-SHA-384(ikm = dh1 ‖ dh2 ‖ ss, salt = e_pub, info = "gc4-x3dh", 32 bytes)</pre>
-<p>An attacker must break both P-384 and ML-KEM-768 to recover SK. Because dh2 uses Alice's identity key, only the real Alice can produce a session Bob accepts as hers. The handshake values ride along with Alice's messages until Bob replies.</p>
+<p>An attacker must break both P-384 and ML-KEM-1024 to recover SK. Because dh2 uses Alice's identity key, only the real Alice can produce a session Bob accepts as hers. The handshake values ride along with Alice's messages until Bob replies.</p>
 
 <h2 id="ratchet">5. Double ratchet</h2>
 <p>Sessions follow the Signal double ratchet:</p>
@@ -78,14 +78,14 @@ SK       = HKDF-SHA-384(ikm = dh1 ‖ dh2 ‖ ss, salt = e_pub, info = "gc4-x3dh
 <li>Each message is AES-256-GCM encrypted with its own message key; the additional data binds the sender ID, recipient ID and the ratchet header.</li>
 <li>A new ECDH P-384 ratchet key is used on every turn of the conversation, giving forward secrecy and recovery after a compromise. Up to 300 skipped message keys are kept for out-of-order delivery; at most 3 sessions per contact.</li>
 <li>A message that fails to decrypt is dropped silently. It never resets the session, so forged or replayed messages can't disrupt a chat.</li>
-<li><b>Post-quantum ratchet.</b> About once an hour (or every 50 messages) in an active chat, each phone advertises a fresh ML-KEM-768 key in its ratchet header. At its next ratchet step the other phone encapsulates a new secret to that key and mixes it into the root key together with the ECDH output: <code>RK, CK = HKDF-SHA-384(salt = RK, ikm = ECDH ‖ ML-KEM secret, info = "gc4-ratchet")</code>. The KEM private key is destroyed once used. So the conversation keeps forward secrecy and recovers after a compromise even against an attacker who can break P-384. It is only used once the other phone has advertised a key, so older apps keep working.</li>
+<li><b>Post-quantum ratchet.</b> About once an hour (or every 50 messages) in an active chat, each phone advertises a fresh ML-KEM-1024 key in its ratchet header (ML-KEM-768 until the other phone's headers say it supports 1024). At its next ratchet step the other phone encapsulates a new secret to that key and mixes it into the root key together with the ECDH output: <code>RK, CK = HKDF-SHA-384(salt = RK, ikm = ECDH ‖ ML-KEM secret, info = "gc4-ratchet")</code>. The KEM private key is destroyed once used. So the conversation keeps forward secrecy and recovers after a compromise even against an attacker who can break P-384. It is only used once the other phone has advertised a key, so older apps keep working.</li>
 </ul>
 
 <h2 id="sealed">6. Sealed sender envelope</h2>
 <p>Every ratchet message is wrapped again so the server cannot see the sender:</p>
 <pre>e'        = fresh ECDH P-384 key pair
 dh1'      = ECDH(e', Bob.prekey)
-(ct', ss') = ML-KEM-768.Encaps(Bob.prekey_kem)
+(ct', ss') = ML-KEM-1024.Encaps(Bob.prekey_kem1024)
 outer_key = HKDF-SHA-384(dh1' ‖ ss', salt = e'_pub, info = "gc3-outer")
 envelope  = AES-256-GCM(outer_key, pad({ from: Alice.id, ratchet message }), aad = e'_pub ‖ ct')</pre>
 <p>The server sees only the recipient ID and the envelope. The sender's ID is inside, and is authenticated by the ratchet session (section 4), not by trust in the envelope: a forged "from" fails to decrypt. Plaintexts are padded to fixed sizes (1, 4, 16 and 64 KB, then larger steps), so short and long messages look the same.</p>
@@ -110,7 +110,7 @@ envelope  = AES-256-GCM(outer_key, pad({ from: Alice.id, ratchet message }), aad
 
 <h2 id="calls">9. Calls</h2>
 <p>Calls use WebRTC with DTLS-SRTP, so audio and video are encrypted between the two devices. The call set-up messages, including both DTLS certificate fingerprints, travel inside end-to-end encrypted Raazdar messages, so the server cannot substitute its own. Every call is forced through our relay (TURN, relay-only), so neither person learns the other's IP address; the relay forwards encrypted packets it cannot decrypt and keeps no logs. Calls are not offered over Tor.</p>
-<p><b>Post-quantum call shield (7.10).</b> DTLS-SRTP sets up its keys with classical elliptic-curve Diffie-Hellman, so a recorded call could in theory be opened by a future quantum computer. Raazdar therefore encrypts every encoded audio and video frame a second time before it reaches DTLS-SRTP, using WebRTC encoded transforms. The caller's phone makes a fresh random 256-bit key for each call and sends it in the call offer, which is itself an end-to-end encrypted message protected by the hybrid ML-KEM-768 + P-384 ratchet. Each frame is sealed with AES-256-GCM and a fresh random 96-bit nonce; the first codec header bytes (1 for audio, 3 or 10 for VP8 video) stay readable for the packetiser and are bound to the frame as associated data, and shielded video uses VP8. Frames that fail to open are dropped, never played. The answer says whether the other phone supports the shield; if it doesn't, the call uses DTLS-SRTP alone and the screen doesn't say “Post-quantum”. In browsers the key is held in a separate worker. Group calls use one fresh key per call, shared with members in the ring message, on every pair of phones. The key is erased when the call ends.</p>
+<p><b>Post-quantum call shield (7.10).</b> DTLS-SRTP sets up its keys with classical elliptic-curve Diffie-Hellman, so a recorded call could in theory be opened by a future quantum computer. Raazdar therefore encrypts every encoded audio and video frame a second time before it reaches DTLS-SRTP, using WebRTC encoded transforms. The caller's phone makes a fresh random 256-bit key for each call and sends it in the call offer, which is itself an end-to-end encrypted message protected by the hybrid ML-KEM-1024 + P-384 ratchet. Each frame is sealed with AES-256-GCM and a fresh random 96-bit nonce; the first codec header bytes (1 for audio, 3 or 10 for VP8 video) stay readable for the packetiser and are bound to the frame as associated data, and shielded video uses VP8. Frames that fail to open are dropped, never played. The answer says whether the other phone supports the shield; if it doesn't, the call uses DTLS-SRTP alone and the screen doesn't say “Post-quantum”. In browsers the key is held in a separate worker. Group calls use one fresh key per call, shared with members in the ring message, on every pair of phones. The key is erased when the call ends.</p>
 
 <h2 id="verify">10. Safety numbers and call codes</h2>
 <ul>
@@ -120,8 +120,8 @@ envelope  = AES-256-GCM(outer_key, pad({ from: Alice.id, ratchet message }), aad
 
 <h2 id="device">11. On the device</h2>
 <ul>
-<li>All app data (keys, contacts, chats, settings) is stored encrypted with AES-256-GCM under a key derived from your passcode with PBKDF2-SHA-384, 600,000 iterations. In browsers without WebCrypto (some Tor browsers), PBKDF2-SHA-256 is used with iterations tuned to about 3 seconds on that device.</li>
-<li>Encrypted backups use the same scheme with a passcode you choose. We hold no copy and cannot recover a lost passcode.</li>
+<li>All app data (keys, contacts, chats, settings) is stored encrypted with AES-256-GCM under a key derived from your passcode with <b>Argon2id</b> (RFC 9106; 46 MiB of memory, 1 pass, 1 lane, 16-byte random salt, OWASP's first recommendation). Memory-hard hashing makes each guess cost the attacker real memory, so graphics cards and custom chips gain little. Vaults made before 7.12 used PBKDF2-SHA-384 with 600,000 iterations; they are re-locked with Argon2id at the next unlock. Both vault slots always use the same scheme and size, so a decoy account can't be told apart from the random filler.</li>
+<li>Encrypted backups are the vault itself, so they are protected the same way. A backup made with an older version is re-locked with Argon2id when it is restored. We hold no copy and cannot recover a lost passcode.</li>
 <li><b>Panic, duress passcode and auto-erase</b> delete the local keys and data. With remote erase on, the app also sends each contact an end-to-end encrypted instruction to delete your conversation; their app carries it out when it next connects. This depends on their app and cannot undo screenshots or copies saved outside Raazdar.</li>
 </ul>
 

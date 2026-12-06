@@ -90,7 +90,9 @@ async def main():
     rep(selfrm,"An admin can't remove themselves from the app")
     # reboot: users are kept only in memory; members and staff must get back in by themselves
     restart()
-    for pg in (B,D): await pg.reload(); await pg.wait_for_selector("#lock:not(.hidden)"); await pg.fill("#unlock-pass",P); await pg.click("#unlock-btn"); await until(pg,"!document.getElementById('main').classList.contains('hidden')")
+    for pg in (B,D):  # since 7.11 a refresh stays unlocked until auto-lock; lock first so the passcode path is tested
+        await pg.evaluate("(()=>{lockNow(); return 0})()"); await pg.wait_for_timeout(1500)
+        await pg.wait_for_selector("#lock:not(.hidden)"); await pg.fill("#unlock-pass",P); await pg.click("#unlock-btn"); await until(pg,"!document.getElementById('main').classList.contains('hidden')")
     rep(await until(B,"(async()=>{try{await famCall('whoami');return true}catch{return false}})()",30000),"After a reboot, members get back in by themselves (no new invite)")
     await until(D,"S.staffMode===true",20000)
     ks=json.loads(urllib.request.urlopen(L+"/api/keys/"+D.id).read()); rep(ks.get("staff") is True,"Staff label survives the reboot")

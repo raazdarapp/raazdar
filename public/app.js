@@ -2,10 +2,10 @@
 //
 // Encryption is HYBRID: classic + post-quantum. To read a message an attacker must break BOTH.
 //   classic:       ECDH/ECDSA P-384, HKDF-SHA-384, AES-256-GCM   (NSA CNSA suite)
-//   post-quantum:  ML-KEM-768 (NIST FIPS 203)                      -> safe against "harvest now, decrypt later"
+//   post-quantum:  ML-KEM-1024 (NIST FIPS 203; 768 with older apps)-> safe against "harvest now, decrypt later"
 //
 // Message protocol (X3DH-style prekeys + Signal-style sealed sender):
-//  * Each user has an identity signing key, an identity DH key, and a signed prekey (P-384 + ML-KEM-768)
+//  * Each user has an identity signing key, an identity DH key, and a signed prekey (P-384 + ML-KEM-768 + ML-KEM-1024)
 //    that rotates every 24 h. Old prekeys are destroyed after 9 days -> forward secrecy.
 //  * Every message uses a fresh ephemeral key E and a fresh ML-KEM encapsulation (ss):
 //      outer key = HKDF(DH(E,SPK) || ss)                     -> hides the sender's ID from the server
@@ -18,7 +18,7 @@
 // although Tor already encrypts and authenticates .onion connections. There we use our bundled,
 // audited implementation (pq.js), which is byte-for-byte compatible with the browser's own.
 const IS_ONION = /\.onion$/i.test(location.hostname);
-const APP_VER = "Raazdar 7.11.0"; // the one place the version lives (server, update script and error screen read it); bump sw.js cache too
+const APP_VER = "Raazdar 7.12.0"; // the one place the version lives (server, update script and error screen read it); bump sw.js cache too
 const BUILTIN_CRYPTO = !crypto.subtle && IS_ONION && !!(self.PQ && self.PQ.subtle);
 const subtle = crypto.subtle || (BUILTIN_CRYPTO ? self.PQ.subtle : undefined);
 const $ = (s) => document.querySelector(s);
@@ -194,13 +194,26 @@ const otherSlot = () => (slot === "a" ? "b" : "a");
 // Vault key settings. Normal browsers: PBKDF2-SHA-384, 600k rounds (WebCrypto, fast).
 // Built-in crypto (Onion Browser): PBKDF2-SHA-256 with rounds tuned to ~3 s on this phone,
 // because plain JavaScript there can be 50–100× slower and 600k rounds would take minutes.
-let vaultKdf = { iter: PBKDF2_ITER, h: "SHA-384" };
+// Since 7.12 every new or re-locked vault uses Argon2id (46 MiB, 1 pass: OWASP's first recommendation). It needs
+// a lot of memory per guess, so a stolen phone, laptop or backup file can't be attacked cheaply with graphics
+// cards the way PBKDF2 can. Older vaults still open and are moved to Argon2id at the next unlock.
+const A2 = { m: 47104, t: 1 };
+const A2_OK = () => !!(self.PQ2 && self.PQ2.argon2id);
+const a2Valid = (a) => !!a && Number.isInteger(a.m) && Number.isInteger(a.t) && a.m >= 8192 && a.m <= 262144 && a.t >= 1 && a.t <= 8; // a hostile backup can't make us allocate gigabytes
+const kdfId = (k) => (k && k.a2 ? `a2:${k.a2.m}:${k.a2.t}` : `p:${k && k.iter}:${k && k.h}`);
+let vaultKdf = A2_OK() ? { a2: { ...A2 } } : { iter: PBKDF2_ITER, h: "SHA-384" };
 async function localKdf() {
+  if (A2_OK()) return { a2: { ...A2 } };
   if (!BUILTIN_CRYPTO) return { iter: PBKDF2_ITER, h: "SHA-384" };
   const t = performance.now(); await pbkdf2s256(enc.encode("calibrate"), rand(16), 3000); const ms = Math.max(1, performance.now() - t);
   return { iter: Math.min(PBKDF2_ITER, Math.max(20000, Math.round((3000 * 3000) / ms / 1000) * 1000)), h: "SHA-256" };
 }
-async function deriveVaultKey(pass, salt, iter, h = "SHA-384") {
+async function deriveVaultKey(pass, salt, iter, h = "SHA-384", a2 = null) {
+  if (a2) {
+    if (!a2Valid(a2) || !A2_OK()) throw new Error("unsupported vault");
+    const raw = await self.PQ2.argon2id(enc.encode(pass.normalize("NFKC")), salt, { m: a2.m, t: a2.t, p: 1, dkLen: 32 });
+    try { return await subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]); } finally { raw.fill(0); }
+  }
   if (h === "SHA-256" && BUILTIN_CRYPTO) return subtle.importKey("raw", await pbkdf2s256(enc.encode(pass.normalize("NFKC")), salt, iter), { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
   const base = await subtle.importKey("raw", enc.encode(pass.normalize("NFKC")), "PBKDF2", false, ["deriveKey"]);
   return subtle.deriveKey({ name: "PBKDF2", salt, iterations: iter, hash: h }, base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
@@ -208,22 +221,22 @@ async function deriveVaultKey(pass, salt, iter, h = "SHA-384") {
 async function sealVault(state = S, key = vaultKey, salt = vaultSalt, kdf = vaultKdf) {
   const data = enc.encode(JSON.stringify(state)), iv = rand(12);
   const ct = await aesEnc(key, iv, padTo(data, Math.ceil((data.length + 4) / VAULT_BUCKET) * VAULT_BUCKET), enc.encode("gc3-vault"));
-  return { v: 3, salt, iter: kdf.iter, h: kdf.h, iv, ct };
+  return kdf.a2 ? { v: 3, salt, a2: { ...kdf.a2 }, iv, ct } : { v: 3, salt, iter: kdf.iter, h: kdf.h, iv, ct };
 }
 async function openVault(blob, pass) {
-  const kdf = { iter: blob.iter, h: blob.h || "SHA-384" };
-  const key = await deriveVaultKey(pass, blob.salt, kdf.iter, kdf.h);
+  const kdf = blob.a2 ? { a2: { m: blob.a2.m, t: blob.a2.t } } : { iter: blob.iter, h: blob.h || "SHA-384" };
+  const key = await deriveVaultKey(pass, blob.salt, kdf.iter, kdf.h, kdf.a2);
   const pt = await aesDec(key, blob.iv, blob.ct, enc.encode("gc3-vault")); // throws on wrong passcode / dummy slot
   return { state: JSON.parse(dec.decode(unpadBytes(pt))), key, salt: blob.salt, kdf };
 }
-const dummyLike = async (ctLen) => ({ v: 3, salt: rand(16), iter: vaultKdf.iter, h: vaultKdf.h, iv: rand(12), ct: await randomBytes(ctLen) });
+const dummyLike = async (ctLen) => ({ v: 3, salt: rand(16), ...(vaultKdf.a2 ? { a2: { ...vaultKdf.a2 } } : { iter: vaultKdf.iter, h: vaultKdf.h }), iv: rand(12), ct: await randomBytes(ctLen) });
 async function writeVault() {
   const blob = await sealVault();
   if (!S || wiping) return;
   if (WIN.passive || WIN.leaving) return;
   await IDB.set(slot, blob); winSay({ t: "saved" });
   // keep the empty slot the same size as the real one, so nobody can tell which slot is used
-  if (S.settings.other === "dummy") await IDB.set(otherSlot(), await dummyLike(blob.ct.length));
+  if (S && S.settings.other === "dummy") await IDB.set(otherSlot(), await dummyLike(blob.ct.length));
 }
 let saveT = null, saving = Promise.resolve();
 function persist() {
@@ -232,20 +245,32 @@ function persist() {
   saveT = setTimeout(() => { saving = saving.then(() => (S && !wiping ? writeVault() : null)).catch(() => toast("Couldn't save — device storage full?")); }, 250);
 }
 async function flush() { clearTimeout(saveT); await saving; if (S && !wiping && !WIN.passive && !WIN.leaving) await writeVault(); }
-const toB64Blob = (b) => JSON.stringify({ v: 3, salt: b64(b.salt), iter: b.iter, ...(b.h && b.h !== "SHA-384" ? { h: b.h } : {}), iv: b64(b.iv), ct: b64(b.ct) });
-const fromB64Blob = (s) => { const j = JSON.parse(s); return { v: 3, salt: unb64(j.salt), iter: j.iter, h: j.h === "SHA-256" ? "SHA-256" : "SHA-384", iv: unb64(j.iv), ct: unb64(j.ct) }; };
+const toB64Blob = (b) => JSON.stringify({ v: 3, salt: b64(b.salt), ...(b.a2 ? { a2: { m: b.a2.m, t: b.a2.t } } : { iter: b.iter, ...(b.h && b.h !== "SHA-384" ? { h: b.h } : {}) }), iv: b64(b.iv), ct: b64(b.ct) });
+const fromB64Blob = (s) => { const j = JSON.parse(s); return { v: 3, salt: unb64(j.salt), ...(j.a2 ? { a2: { m: +j.a2.m, t: +j.a2.t } } : { iter: j.iter, h: j.h === "SHA-256" ? "SHA-256" : "SHA-384" }), iv: unb64(j.iv), ct: unb64(j.ct) }; };
 
 // ---------------- identity & prekeys ----------------
-let K = null; // live keys: {sign, ecdh, spk: Map(id -> {ecdh, kem})}
+let K = null; // live keys: {sign, ecdh, spk: Map(id -> {ecdh, kem, kem2})}
+// ML-KEM-1024 (NSA CNSA 2.0 level) since 7.12, alongside ML-KEM-768 for older apps. The two are told apart by
+// size (1024: public key and ciphertext 1568 bytes, secret key 3168), so old and new phones keep talking.
+const K1024 = () => !!(self.PQ2 && self.PQ2.kem1024);
+const kemBy = (n) => (n === 1568 || n === 3168 ? self.PQ2.kem1024 : PQ.kem);
+const kemEnc = (pk) => kemBy(pk.length).encapsulate(pk);
+const kemDec = (ct, sk) => { if ((ct.length === 1568) !== (sk.length === 3168)) throw new Error("kem mismatch"); return kemBy(sk.length).decapsulate(ct, sk); };
 async function genSpk(dev = (S && S.me && S.me.dev) || "") {
   const kp = await subtle.generateKey(ECDH, true, ["deriveBits"]);
   const pub = new Uint8Array(await subtle.exportKey("raw", kp.publicKey));
   const pq = PQ.kem.keygen();
   const id = dev + rid(9); // a linked device's prekeys carry its name, so they can't be passed off as another device's
   const sig = await subtle.sign(SIG, K.sign, concat(enc.encode(id), pub, pq.publicKey));
-  return { id, priv: await subtle.exportKey("jwk", kp.privateKey), pub: b64(pub), kem: b64(pq.publicKey), kemPriv: b64(pq.secretKey), sig: b64(sig), created: Date.now() };
+  const out = { id, priv: await subtle.exportKey("jwk", kp.privateKey), pub: b64(pub), kem: b64(pq.publicKey), kemPriv: b64(pq.secretKey), sig: b64(sig), created: Date.now() };
+  if (K1024()) { // a second, stronger post-quantum key, signed together with everything above
+    const q2 = self.PQ2.kem1024.keygen();
+    out.kem2 = b64(q2.publicKey); out.kem2Priv = b64(q2.secretKey);
+    out.sig2 = b64(await subtle.sign(SIG, K.sign, concat(enc.encode("rzspk2|" + id), pub, pq.publicKey, q2.publicKey)));
+  }
+  return out;
 }
-const spkPublic = (s) => ({ id: s.id, pub: s.pub, kem: s.kem, sig: s.sig });
+const spkPublic = (s) => ({ id: s.id, pub: s.pub, kem: s.kem, sig: s.sig, ...(s.kem2 ? { kem2: s.kem2, sig2: s.sig2 } : {}) });
 async function newIdentity(name) {
   const s = await subtle.generateKey(ECDSA, true, ["sign", "verify"]);
   const e = await subtle.generateKey(ECDH, true, ["deriveBits"]);
@@ -270,14 +295,22 @@ async function loadKeys() {
 async function spkPriv(id) {
   if (K.spk.has(id)) return K.spk.get(id);
   const s = S.spks.find((x) => x.id === id); if (!s) return null;
-  const k = { ecdh: await subtle.importKey("jwk", s.priv, ECDH, false, ["deriveBits"]), kem: unb64(s.kemPriv) };
+  const k = { ecdh: await subtle.importKey("jwk", s.priv, ECDH, false, ["deriveBits"]), kem: unb64(s.kemPriv), ...(s.kem2Priv ? { kem2: unb64(s.kem2Priv) } : {}) };
   K.spk.set(id, k); return k;
+}
+async function ensureIkem(state) { // long-term ML-KEM-1024 identity key, signed by the identity key (letters that open months later)
+  if (state.me.ikem || !K1024() || state.me.dev) return;
+  const kp = self.PQ2.kem1024.keygen(), sk = await subtle.importKey("jwk", state.me.signPriv, ECDSA, false, ["sign"]);
+  state.me.ikem = b64(kp.publicKey); state.me.ikemPriv = b64(kp.secretKey);
+  state.me.isig = b64(await subtle.sign(SIG, sk, concat(enc.encode("rzikem1|"), kp.publicKey)));
+  if (state === S) persist();
 }
 async function register(state = S) {
   if (state.me.dev) return registerDevice(state);
+  await ensureIkem(state);
   const cur = state.spks[state.spks.length - 1];
   if (!state.me.pow) { state.me.pow = await solvePow(state.me.signPub, 18); if (state === S) persist(); } // solved once per account
-  const send = () => fetch(BASE() + "/api/register", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sign: state.me.signPub, ecdh: state.me.ecdhPub, sig: state.me.sig, spk: spkPublic(cur), pow: state.me.pow, ...(state.me.consent ? { consent: state.me.consent } : {}), ...(obInvite ? { invite: obInvite } : {}) }) });
+  const send = () => fetch(BASE() + "/api/register", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sign: state.me.signPub, ecdh: state.me.ecdhPub, sig: state.me.sig, spk: spkPublic(cur), ...(state.me.ikem ? { ikem: state.me.ikem, isig: state.me.isig } : {}), pow: state.me.pow, ...(state.me.consent ? { consent: state.me.consent } : {}), ...(obInvite ? { invite: obInvite } : {}) }) });
   let r = await send(), j = await r.json().catch(() => ({}));
   if (r.status === 400 && j.bits) { await sleep(0); state.me.pow = await solvePow(state.me.signPub, j.bits); if (state === S) persist(); r = await send(); j = await r.json().catch(() => ({})); }
   if (r.status === 503) throw new Error("The server is full right now — try again later");
@@ -299,7 +332,7 @@ async function registerDevice(state = S) { // linked device: register this devic
 async function maintainKeys() {
   const now = Date.now(); let changed = false;
   const cur = S.spks[S.spks.length - 1];
-  if (!cur || now - cur.created > SPK_ROTATE) {
+  if (!cur || now - cur.created > SPK_ROTATE || (K1024() && !cur.kem2)) { // also right away when this phone can add the ML-KEM-1024 key
     const s = await genSpk(); S.spks.push(s); changed = true;
     if (ready) inbox.send(JSON.stringify({ t: "spk", spk: spkPublic(s) }));
   }
@@ -319,22 +352,32 @@ async function fetchVerifiedKeys(id) {
   const sk = await importPub(signRaw, ECDSA, ["verify"]);
   if (!(await subtle.verify(SIG, sk, unb64(k.sig), unb64(k.ecdh)))) throw new Error("Bad identity signature — possible tampering");
   const spkGood = async (p, dev) => !!p && !!p.kem && typeof p.id === "string" && (dev ? p.id.length === 18 && p.id.startsWith(dev) : p.id.length === 12) && (await subtle.verify(SIG, sk, unb64(p.sig), concat(enc.encode(p.id), unb64(p.pub), unb64(p.kem))));
+  const kem2Of = async (p) => { // the ML-KEM-1024 key, only if it's signed together with the rest of the prekey
+    try { if (!K1024() || typeof p.kem2 !== "string" || typeof p.sig2 !== "string") return null; const q2 = unb64(p.kem2); if (q2.length !== 1568) return null;
+      return (await subtle.verify(SIG, sk, unb64(p.sig2), concat(enc.encode("rzspk2|" + p.id), unb64(p.pub), unb64(p.kem), q2))) ? p.kem2 : null; } catch { return null; }
+  };
+  const pick = async (p) => { const k2 = await kem2Of(p); return { id: p.id, pub: p.pub, kem: p.kem, ...(k2 ? { kem2: k2 } : {}) }; };
   // linked devices: only devices in the list signed by their identity key, each with its own signed prekey
   const devs = {}; let dlTs = 0;
   if (k.dl && Array.isArray(k.dl.devs) && k.dl.devs.length <= 4 && k.dl.devs.every((d) => DEV_RE.test(d)) &&
       (await subtle.verify(SIG, sk, unb64(k.dl.sig || ""), enc.encode(`rzdevs1|${id}|${+k.dl.ts}|${k.dl.devs.join(",")}`)))) {
     dlTs = +k.dl.ts;
-    for (const d of k.dl.devs) { const p = (k.devs || {})[d]; if (await spkGood(p, d)) devs[d] = { id: p.id, pub: p.pub, kem: p.kem }; }
+    for (const d of k.dl.devs) { const p = (k.devs || {})[d]; if (await spkGood(p, d)) devs[d] = await pick(p); }
   }
-  const main = k.spk && (await spkGood(k.spk, "")) ? { id: k.spk.id, pub: k.spk.pub, kem: k.spk.kem } : null;
+  const main = k.spk && (await spkGood(k.spk, "")) ? await pick(k.spk) : null;
   if (k.spk && !main) throw new Error("Bad prekey signature — possible tampering");
   if (!main && !Object.keys(devs).length) throw new Error("Bad prekey signature — possible tampering");
-  return { sign: k.sign, ecdh: k.ecdh, spk: main, devs, dlTs, spkAt: Date.now(), staff: !!k.staff };
+  let ikem = null;
+  try { if (K1024() && typeof k.ikem === "string" && unb64(k.ikem).length === 1568 && (await subtle.verify(SIG, sk, unb64(k.isig || ""), concat(enc.encode("rzikem1|"), unb64(k.ikem))))) ikem = k.ikem; } catch {}
+  return { sign: k.sign, ecdh: k.ecdh, spk: main, devs, dlTs, spkAt: Date.now(), staff: !!k.staff, ...(ikem ? { ikem } : {}) };
 }
 async function refreshKeys(c, force) {
   if (force || (!c.spk && !c.devs) || Date.now() - (c.spkAt || 0) > 10 * 60e3) {
     const k = await fetchVerifiedKeys(c.id);
     if (k.sign !== c.sign || k.ecdh !== c.ecdh) throw new Error("This contact's identity changed — not sending");
+    if ((c.k2 || (c.spk && c.spk.kem2)) && k.spk && !k.spk.kem2) throw new Error("This contact's stronger post-quantum key went missing — possible tampering, not sending");
+    if (k.spk && k.spk.kem2) c.k2 = true;
+    if (k.ikem) { if (c.ikem && c.ikem !== k.ikem) throw new Error("This contact's identity changed — not sending"); c.ikem = k.ikem; }
     c.spk = k.spk; c.spkAt = k.spkAt; c.staff = k.staff;
     if (k.dlTs >= (c.dlTs || 0)) { c.devs = k.devs; c.dlTs = k.dlTs; } // never accept an older device list
     if (c.id !== S.me.id) persist();
@@ -351,14 +394,14 @@ async function targetsOf(c) {
 const DEV_RE = /^[a-z0-9]{6}$/;
 const myDev = () => (S && S.me.dev) || "";
 const addrOf = (id, dev) => (dev ? id + "." + dev : id);
-const selfContact = () => { const s = S.spks[S.spks.length - 1]; return { id: S.me.id, sign: S.me.signPub, ecdh: S.me.ecdhPub, spk: { id: s.id, pub: s.pub, kem: s.kem }, spkAt: Date.now() }; };
+const selfContact = () => { const s = S.spks[S.spks.length - 1]; return { id: S.me.id, sign: S.me.signPub, ecdh: S.me.ecdhPub, spk: { id: s.id, pub: s.pub, kem: s.kem, ...(s.kem2 && K1024() ? { kem2: s.kem2 } : {}) }, spkAt: Date.now() }; };
 
 // ---------------- Double Ratchet (Signal-style: a new key for EVERY message) ----------------
 // Each contact pair keeps a ratchet session. Every message advances a chain (new message key,
 // old one destroyed) and every reply performs a fresh Diffie-Hellman step. Result:
 //  * forward secrecy per message  — stealing today's keys can't decrypt yesterday's messages
 //  * post-compromise security     — after a stolen key, the chat "heals" within one round trip
-// The session is started from the hybrid (P-384 + ML-KEM-768) prekey handshake, and every message
+// The session is started from the hybrid (P-384 + ML-KEM-1024, or 768 with older apps) prekey handshake, and every message
 // still travels inside the post-quantum sealed-sender envelope.
 async function hmac48(key, byte) { const k = await subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-384" }, false, ["sign"]); return new Uint8Array(await subtle.sign("HMAC", k, new Uint8Array([byte]))); }
 async function kdfCK(ckB64) { const ck = unb64(ckB64); return [b64((await hmac48(ck, 2)).slice(0, 32)), (await hmac48(ck, 1)).slice(0, 32)]; } // [next chain, message key]
@@ -378,32 +421,33 @@ async function skipKeys(st, until) {
   const ks = Object.keys(st.skipped); if (ks.length > 500) for (const k of ks.slice(0, ks.length - 500)) delete st.skipped[k];
 }
 // ---- Sparse post-quantum ratchet (the "triple ratchet") ----
-// About once an hour (or every 50 messages) in an active chat, each phone advertises a fresh ML-KEM-768
+// About once an hour (or every 50 messages) in an active chat, each phone advertises a fresh ML-KEM-1024 (768 with older apps)
 // key in its message headers. The other phone encapsulates a new secret to it at its next ratchet step and
 // mixes that secret into the root key, together with the Diffie-Hellman output. So even a future quantum
 // computer that breaks every P-384 key can't follow the chat, and a stolen session "heals" against it too.
 // Only used once the other side has advertised a key, so older apps keep working unchanged.
 const PQ_EVERY_MS = 60 * 60e3, PQ_EVERY_MSGS = 50;
 function pqDue(st) { return !st.kemAd && (Date.now() - (st.pqAt || st.created || 0) > PQ_EVERY_MS || (st.pqN || 0) >= PQ_EVERY_MSGS); }
-function pqAdvertise(st) { // start offering a fresh KEM key in our headers
-  const kp = PQ.kem.keygen();
+function pqAdvertise(st) { // start offering a fresh KEM key in our headers (ML-KEM-1024 once the other phone has said it can)
+  const kp = st.k2 && K1024() ? self.PQ2.kem1024.keygen() : PQ.kem.keygen();
   st.kemS = { id: rid(6), ek: b64(kp.publicKey), dk: b64(kp.secretKey) }; st.kemAd = true;
 }
 function pqNoteHeader(st, h) { // remember the peer's newest advertised KEM key
+  if (h.k2 === 1) st.k2 = true; // they understand ML-KEM-1024
   if (h.kek && typeof h.kek.id === "string" && typeof h.kek.ek === "string" && (!st.kemR || st.kemR.id !== h.kek.id)) st.kemR = { id: h.kek.id, ek: h.kek.ek, used: false };
 }
 async function ratchetStep(st, theirDh, kctIn) {
   st.PN = st.Ns; st.Ns = 0; st.Nr = 0; st.DHr = theirDh;
   let ssIn = new Uint8Array(0);
   if (kctIn && st.kemS && kctIn.id === st.kemS.id && st.kemS.dk) { // they mixed a PQ secret into this chain
-    ssIn = PQ.kem.decapsulate(unb64(kctIn.ct), unb64(st.kemS.dk));
+    ssIn = kemDec(unb64(kctIn.ct), unb64(st.kemS.dk));
     delete st.kemS.dk; st.kemAd = false; st.pqAt = Date.now(); st.pqN = 0; // key used once, then destroyed
   } else if (kctIn) { const e = new Error("unknown pq key"); e.pq = true; throw e; }
   [st.RK, st.CKr] = await kdfRK(st.RK, concat(await dhJ(st.DHs.priv, st.DHr), ssIn));
   st.DHs = await genDH();
   let ssOut = new Uint8Array(0); st.kemCt = null;
   if (st.kemR && !st.kemR.used) { // they offered a fresh KEM key: mix a new PQ secret into our sending chain
-    const { cipherText, sharedSecret } = PQ.kem.encapsulate(unb64(st.kemR.ek));
+    const { cipherText, sharedSecret } = kemEnc(unb64(st.kemR.ek));
     ssOut = sharedSecret; st.kemCt = { id: st.kemR.id, ct: b64(cipherText) }; st.kemR.used = true; st.pqAt = Date.now(); st.pqN = 0;
   }
   [st.RK, st.CKs] = await kdfRK(st.RK, concat(await dhJ(st.DHs.priv, st.DHr), ssOut));
@@ -417,7 +461,7 @@ async function seal(c, body, tgt) {
   const spkPub = await importPub(unb64(spk.pub), ECDH);
   const eph = await subtle.generateKey(ECDH, false, ["deriveBits"]);
   const ephRaw = new Uint8Array(await subtle.exportKey("raw", eph.publicKey));
-  const { cipherText: kct, sharedSecret: ss } = PQ.kem.encapsulate(unb64(spk.kem));
+  const { cipherText: kct, sharedSecret: ss } = kemEnc(unb64(spk.kem2 && K1024() ? spk.kem2 : spk.kem));
   const dh1 = await dh(eph.privateKey, spkPub);
   const route = S.me.id + ">" + c.id;
   let inner;
@@ -439,7 +483,7 @@ async function seal(c, body, tgt) {
       if (pqDue(st)) pqAdvertise(st);
       st.pqN = (st.pqN || 0) + 1;
       const h = { sid: st.sid, dh: st.DHs.pub, n: st.Ns, pn: st.PN, ...(st.init ? { init: st.init } : {}),
-        ...(st.kemAd && st.kemS ? { kek: { id: st.kemS.id, ek: st.kemS.ek } } : {}), ...(st.kemCt ? { kct: st.kemCt } : {}) };
+        ...(st.kemAd && st.kemS ? { kek: { id: st.kemS.id, ek: st.kemS.ek } } : {}), ...(st.kemCt ? { kct: st.kemCt } : {}), ...(K1024() ? { k2: 1 } : {}) };
       st.Ns++;
       const iv = rand(12);
       const ct = await aesEnc(await mkKey(mk), iv, enc.encode(JSON.stringify(body)), enc.encode(route + JSON.stringify(h)));
@@ -456,7 +500,7 @@ async function unseal(envStr) {
   const env = JSON.parse(envStr);
   const priv = await spkPriv(env.spk); if (!priv) throw new Error("expired prekey");
   const ephRaw = unb64(env.e), kct = unb64(env.q);
-  const ss = PQ.kem.decapsulate(kct, priv.kem);
+  const ss = kct.length === 1568 ? (priv.kem2 ? kemDec(kct, priv.kem2) : (() => { throw new Error("no 1024 key"); })()) : kemDec(kct, priv.kem);
   const dh1 = await dh(priv.ecdh, await importPub(ephRaw, ECDH));
   const outer = JSON.parse(unpad(await aesDec(await hkdf(concat(dh1, ss), ephRaw, "gc3-outer"), unb64(env.iv), unb64(env.ct), concat(ephRaw, kct))));
   const from = String(outer.from || ""), fd = outer.fd === undefined ? "" : String(outer.fd);
@@ -480,7 +524,7 @@ async function unseal(envStr) {
       if (!h.init) { const e = new Error("unknown session"); e.heal = skey; throw e; }
       const sp = S.spks.find((x) => x.id === h.init.spk); if (!sp) { const e = new Error("expired prekey"); e.heal = skey; throw e; }
       const p0 = await spkPriv(sp.id), e0 = unb64(h.init.e);
-      const sk = await x3dhSK(await dh(p0.ecdh, await importPub(e0, ECDH)), await dh(p0.ecdh, await importPub(unb64(keys.ecdh), ECDH)), PQ.kem.decapsulate(unb64(h.init.q), p0.kem), e0);
+      const sk = await x3dhSK(await dh(p0.ecdh, await importPub(e0, ECDH)), await dh(p0.ecdh, await importPub(unb64(keys.ecdh), ECDH)), (() => { const q = unb64(h.init.q); if (q.length === 1568) { if (!p0.kem2) throw new Error("no 1024 key"); return kemDec(q, p0.kem2); } return kemDec(q, p0.kem); })(), e0);
       st = { sid: h.sid, RK: b64(sk), DHs: { pub: sp.pub, priv: sp.priv }, DHr: null, CKs: null, CKr: null, Ns: 0, Nr: 0, PN: 0, skipped: {}, created: Date.now() };
     }
     let mk = null; const sk = h.dh + "|" + h.n;
@@ -1952,13 +1996,19 @@ async function famHealth() {
 const LEG_PERIODS = [[30, "30 days"], [60, "60 days"], [90, "90 days"], [180, "6 months"], [365, "1 year"]];
 async function legacySeal(heir, payload) {
   const c = S.contacts[heir] || (S.hidden || {})[heir]; if (!c || !c.ecdh) throw new Error("Add each heir as a contact first");
+  try { await refreshKeys(c, true); } catch {}
   const eph = await subtle.generateKey(ECDH, true, ["deriveBits"]), ephRaw = new Uint8Array(await subtle.exportKey("raw", eph.publicKey));
-  const salt = rand(32), iv = rand(12), key = await hkdf(await dh(eph.privateKey, await importPub(unb64(c.ecdh), ECDH)), salt, "raazdar-legacy-v1|" + heir);
+  const d = await dh(eph.privateKey, await importPub(unb64(c.ecdh), ECDH));
+  // hybrid since 7.12: P-384 plus the heir's ML-KEM-1024 identity key, so a letter stored for months stays post-quantum
+  const q = c.ikem && K1024() ? kemEnc(unb64(c.ikem)) : null;
+  const salt = rand(32), iv = rand(12), key = await hkdf(q ? concat(d, q.sharedSecret) : d, salt, (q ? "raazdar-legacy-v2|" : "raazdar-legacy-v1|") + heir);
   const ct = await aesEnc(key, iv, enc.encode(JSON.stringify(payload)), enc.encode("raazdar-legacy|" + heir));
-  return btoa(JSON.stringify({ e: b64(ephRaw), s: b64(salt), iv: b64(iv), c: b64(ct) }));
+  return btoa(JSON.stringify({ e: b64(ephRaw), s: b64(salt), iv: b64(iv), c: b64(ct), ...(q ? { q: b64(q.cipherText) } : {}) }));
 }
 async function legacyOpen(blob) {
-  const o = JSON.parse(atob(blob)), key = await hkdf(await dh(K.ecdh, await importPub(unb64(o.e), ECDH)), unb64(o.s), "raazdar-legacy-v1|" + S.me.id);
+  const o = JSON.parse(atob(blob)), d = await dh(K.ecdh, await importPub(unb64(o.e), ECDH));
+  if (o.q && !S.me.ikemPriv) throw new Error("This letter needs this account's post-quantum key");
+  const key = await hkdf(o.q ? concat(d, kemDec(unb64(o.q), unb64(S.me.ikemPriv))) : d, unb64(o.s), (o.q ? "raazdar-legacy-v2|" : "raazdar-legacy-v1|") + S.me.id);
   const p = JSON.parse(new TextDecoder().decode(await aesDec(key, unb64(o.iv), unb64(o.c), enc.encode("raazdar-legacy|" + S.me.id))));
   const signRaw = unb64(p.signPub), body = JSON.stringify([p.from, p.name, p.text, p.at, p.to]);
   const ok = p.to === S.me.id && (await idFromSignKey(signRaw)) === p.from && (await subtle.verify(SIG, await importPub(signRaw, ECDSA, ["verify"]), unb64(p.sig), enc.encode(body)));
@@ -2337,8 +2387,8 @@ function restoreDialog() {
         slot = Math.random() < 0.5 ? "a" : "b";
         v.state.settings = { ...(v.state.settings || {}), other: "dummy" };
         const local = await localKdf();
-        if (local.h !== v.kdf.h || local.iter !== v.kdf.iter) { // re-lock it with settings that are quick on this device
-          vaultKdf = local; v.kdf = local; v.salt = rand(16); v.key = await deriveVaultKey($("#rp").value, v.salt, local.iter, local.h);
+        if (kdfId(local) !== kdfId(v.kdf)) { // re-lock it with this device's settings (Argon2id)
+          vaultKdf = local; v.kdf = local; v.salt = rand(16); v.key = await deriveVaultKey($("#rp").value, v.salt, local.iter, local.h, local.a2);
           vaultKey = v.key; vaultSalt = v.salt; S = v.state; await IDB.set(slot, await sealVault(S, v.key, v.salt, local)); S = null;
         } else { vaultKdf = v.kdf; await IDB.set(slot, blob); }
         await IDB.set(otherSlot(), await dummyLike(blob.ct.length));
@@ -2355,7 +2405,7 @@ function passDialog() {
       if (p !== $("#np2").value) return err("#npe", "Passcodes don't match");
       err("#npe", "Checking…");
       if (await openVault(await IDB.get(otherSlot()), p).then(() => true, () => false)) return err("#npe", "Choose a different passcode");
-      vaultSalt = rand(16); vaultKey = await deriveVaultKey(p, vaultSalt, vaultKdf.iter, vaultKdf.h); await flush(); await saveResume(true); toast("Passcode changed");
+      vaultSalt = rand(16); vaultKey = await deriveVaultKey(p, vaultSalt, vaultKdf.iter, vaultKdf.h, vaultKdf.a2); await flush(); await saveResume(true); toast("Passcode changed");
       if (bioIsOn()) { bioOff(); setTimeout(() => toast("Fingerprint unlock was turned off. Turn it on again in You → Unlock & auto-lock"), 2500); }
       if (S.guest) { delete S.guest; LS.del("gpass"); LS.set("autoerase", "0"); persist(); renderYou(); toast("You now have a full, passcode-protected account"); }
     }, "primary"], ["Cancel", () => {}]]);
@@ -2367,7 +2417,7 @@ function wipeDialog() {
 function securityDialog() {
   const cur = S.spks[S.spks.length - 1];
   modal("Security", `
-    <div class="kv"><b>Key exchange</b><span>ECDH P-384 + ML-KEM-768 (hybrid)</span><b>Post-quantum</b><span>✓ NIST FIPS 203</span><b>Per-message keys</b><span>✓ Double Ratchet (self-healing)</span><b>Encryption</b><span>AES-256-GCM</span><b>Key derivation</b><span>HKDF-SHA-384</span><b>Calls</b><span id="sec-calls">Post-quantum shield (AES-256-GCM, key via ML-KEM)</span><b>Signatures</b><span>ECDSA P-384</span><b>Device vault</b><span>PBKDF2-SHA-384 ×600k</span><b>Crypto engine</b><span>${BUILTIN_CRYPTO ? "Raazdar built-in (audited @noble)" : "Browser built-in"}</span><b>Prekey age</b><span>${Math.round((Date.now() - cur.created) / 3600e3)} h (rotates daily)</span><b>App code</b><span>${NATIVE ? "Bundled in the app ✓" : "Loaded from server"}</span><b>Screenshots</b><span>${NATIVE ? "Blocked ✓" : "Not blockable in a browser"}</span><b>Cover traffic</b><span>${S.settings.cover !== false ? "On ✓" : "Off"}</span><b>Connection</b><span>${location.hostname.endsWith(".onion") ? "Tor onion service ✓" : TOR_ON() ? "Through Tor (Hide my IP) ✓" : "⚠ Not via Tor"}</span></div>
+    <div class="kv"><b>Key exchange</b><span>ECDH P-384 + ${K1024() ? "ML-KEM-1024 (hybrid; ML-KEM-768 with older apps)" : "ML-KEM-768 (hybrid)"}</span><b>Post-quantum</b><span>✓ NIST FIPS 203</span><b>Per-message keys</b><span>✓ Double Ratchet (self-healing)</span><b>Encryption</b><span>AES-256-GCM</span><b>Key derivation</b><span>HKDF-SHA-384</span><b>Calls</b><span id="sec-calls">Post-quantum shield (AES-256-GCM, key via ML-KEM)</span><b>Signatures</b><span>ECDSA P-384</span><b>Device vault</b><span>${vaultKdf.a2 ? `Argon2id ${Math.round(vaultKdf.a2.m / 1024)} MiB → AES-256-GCM` : "PBKDF2-SHA-384 ×600k (moves to Argon2id at next unlock)"}</span><b>Crypto engine</b><span>${BUILTIN_CRYPTO ? "Raazdar built-in (audited @noble)" : "Browser built-in"}</span><b>Prekey age</b><span>${Math.round((Date.now() - cur.created) / 3600e3)} h (rotates daily)</span><b>App code</b><span>${NATIVE ? "Bundled in the app ✓" : "Loaded from server"}</span><b>Screenshots</b><span>${NATIVE ? "Blocked ✓" : "Not blockable in a browser"}</span><b>Cover traffic</b><span>${S.settings.cover !== false ? "On ✓" : "Off"}</span><b>Connection</b><span>${location.hostname.endsWith(".onion") ? "Tor onion service ✓" : TOR_ON() ? "Through Tor (Hide my IP) ✓" : "⚠ Not via Tor"}</span></div>
     <p class="small"><b>Sealed sender:</b> the server can't see who sent a message. <b>Padding:</b> it can't tell how long a message is. <b>Cover traffic:</b> it can't tell when you're really chatting.</p>
     <p class="muted small">No app can protect you if your phone itself is hacked, if someone sees your screen, or if the person you're messaging shares your messages.</p>`,
     [["Close", () => {}]]);
@@ -2536,7 +2586,7 @@ function decoyDialog() {
       const st = await newIdentity($("#dn").value.trim().slice(0, 30)); K = keep;
       st.settings.other = "decoy";
       try { await register(st); } catch (e) { return err("#de", e.message); }
-      const salt = rand(16), key = await deriveVaultKey(p, salt, vaultKdf.iter, vaultKdf.h);
+      const salt = rand(16), key = await deriveVaultKey(p, salt, vaultKdf.iter, vaultKdf.h, vaultKdf.a2);
       S.settings.other = "decoy"; await flush();
       await IDB.set(otherSlot(), await sealVault(st, key, salt, vaultKdf));
       toast("Decoy account created");
@@ -2708,7 +2758,7 @@ const relayOk = (cfg) => cfg.relay === true || /^(localhost|127\.0\.0\.1)$/.test
 // WebRTC sets up call encryption (DTLS-SRTP) with classical elliptic-curve keys, which a future quantum computer
 // could break in a recording. So every audio and video frame is encrypted AGAIN (AES-256-GCM) with a fresh
 // 256-bit key made for this call only. That key travels inside our end-to-end encrypted messages, which are
-// hybrid ML-KEM-768 + P-384, so it is as safe as the messages themselves. Both phones must support it; if the
+// hybrid ML-KEM-1024 + P-384, so it is as safe as the messages themselves. Both phones must support it; if the
 // other phone is older, the call still works with standard encryption and the screen says so.
 let shieldProbe = null;
 const SHIELD_LEGACY = () => !!(window.RTCRtpSender && "createEncodedStreams" in RTCRtpSender.prototype);
@@ -3470,7 +3520,7 @@ async function saveResume(force) {
 async function clearResume() { SS.del("rz_tab"); try { if (RESUME_OK()) await IDB_RAW.del("resume"); } catch {} }
 async function readVault(key, sl) { // the newest saved state, opened with a key we already hold
   const bl = await IDB.get(sl), pt = await aesDec(key, bl.iv, bl.ct, enc.encode("gc3-vault"));
-  return { state: JSON.parse(dec.decode(unpadBytes(pt))), key, salt: bl.salt, kdf: { iter: bl.iter, h: bl.h || "SHA-384" } };
+  return { state: JSON.parse(dec.decode(unpadBytes(pt))), key, salt: bl.salt, kdf: bl.a2 ? { a2: { m: bl.a2.m, t: bl.a2.t } } : { iter: bl.iter, h: bl.h || "SHA-384" } };
 }
 async function tryResume() {
   if (!RESUME_OK()) return null;
@@ -3577,7 +3627,15 @@ $("#unlock-form").onsubmit = async (e) => {
   if (v) {
     slot = a ? "a" : "b";
     LS.set("fails", "0"); LS.set("seen", String(Date.now())); $("#unlock-pass").value = "";
+    // Move an older (PBKDF2) vault to Argon2id. Only when the other slot is the random filler or already Argon2id,
+    // so the two slots always look alike (a decoy account moves the next time both have been opened).
     await enterWeb(v);
+    if (A2_OK() && S && !WIN.passive && !vaultKdf.a2 && !S.guest) {
+      const ob = await IDB.get(otherSlot()).catch(() => null);
+      if (S.settings.other === "dummy" || (ob && ob.a2)) {
+        try { const salt = rand(16), kdf = { a2: { ...A2 } }, key = await deriveVaultKey(pass, salt, 0, "", kdf.a2); vaultKey = key; vaultSalt = salt; vaultKdf = kdf; await flush(); await saveResume(true); } catch {}
+      }
+    }
   } else {
     if (viaBio) { bioOff(); $("#unlock-pass").value = ""; $("#unlock-bio").classList.add("hidden"); err("#unlock-err", BioName() + " unlock is out of date and was turned off. Unlock with your passcode."); btn.disabled = false; btn.textContent = "Unlock"; return; }
     const fails = (+LS.get("fails") || 0) + 1; LS.set("fails", String(fails));
@@ -3704,7 +3762,7 @@ $("#ob-create").onclick = async () => {
     S.settings.other = "dummy";
     slot = Math.random() < 0.5 ? "a" : "b";
     vaultKdf = await localKdf();
-    vaultSalt = rand(16); vaultKey = await deriveVaultKey(p1, vaultSalt, vaultKdf.iter, vaultKdf.h);
+    vaultSalt = rand(16); vaultKey = await deriveVaultKey(p1, vaultSalt, vaultKdf.iter, vaultKdf.h, vaultKdf.a2);
     if (BUILTIN_CRYPTO) b.textContent = "Almost done…";
     await register(); obInvite = ""; try { sessionStorage.removeItem("rz-join"); } catch {} await flush(); LS.set("fails", "0"); LS.set("seen", String(Date.now()));
     $("#ob-pass").value = $("#ob-pass2").value = "";
@@ -4066,7 +4124,7 @@ function mergeLog(a, b) {
   return [...m.values()].sort((x, y) => x.t - y.t).slice(-ORG_LOG_MAX);
 }
 const RECORD_SAFEGUARDS = [
-  "Messages, files, voice notes and calls are end-to-end encrypted (hybrid post-quantum ML-KEM-768 with P-384). Raazdar's server cannot read them.",
+  "Messages, files, voice notes and calls are end-to-end encrypted (hybrid post-quantum ML-KEM-1024 with P-384). Raazdar's server cannot read them.",
   "Sealed sender: the server is not told who sent a message.",
   "The server keeps no message history. Messages are deleted when delivered, or after 7 days if never collected. It keeps no call logs and no logs of IP addresses.",
   "No phone numbers, email addresses or contact lists are collected. Each person is known only by a random Raazdar ID.",
@@ -4778,7 +4836,7 @@ function guestOnboard() {
       const cr = consentRec(); if (cr) S.me.consent = { v: cr.v, ts: cr.ts };
       S.settings.other = "dummy"; S.guest = { host: ID_RE.test(host) ? host : "", at: Date.now() };
       slot = Math.random() < 0.5 ? "a" : "b"; vaultKdf = await localKdf();
-      vaultSalt = rand(16); vaultKey = await deriveVaultKey(gpass, vaultSalt, vaultKdf.iter, vaultKdf.h);
+      vaultSalt = rand(16); vaultKey = await deriveVaultKey(gpass, vaultSalt, vaultKdf.iter, vaultKdf.h, vaultKdf.a2);
       await register(); await flush(); LS.set("gpass", gpass); LS.set("autoerase", "30"); LS.set("fails", "0"); LS.set("seen", String(Date.now()));
       await start();
       if (S.guest.host) setTimeout(async () => { try { if (!S.contacts[S.guest.host]) await addContact(S.guest.host); openChat(S.guest.host); await sendText(`👋 Hi, this is ${S.me.name}`); } catch (e) { toast(e.message); } }, 600);

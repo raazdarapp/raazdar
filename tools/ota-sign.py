@@ -16,7 +16,7 @@ Usage (from the repo root):  python3 tools/ota-sign.py <private-key.pem>
 import base64, hashlib, json, os, re, subprocess, sys
 
 # Everything the app itself loads (index.html and what it references). The website pages are not part of it.
-FILES = ["index.html", "app.js", "pq.js", "qr.js", "callshield.js", "style.css", "icon.svg", "icon-180.png", "icon-192.png",
+FILES = ["index.html", "app.js", "pq.js", "qr.js", "callshield.js", "pq2.js", "style.css", "icon.svg", "icon-180.png", "icon-192.png",
          "icon-512.png", "manifest.webmanifest", "pq.LICENSE.txt"]
 MIN_NATIVE = 1  # raise when the web code starts needing something new from the Android/iPhone shells
 
