@@ -75,7 +75,7 @@ if systemctl is-active --quiet ghostchat; then
   [ -f /var/lib/raazdar/private.on ] || APP="$APP" bash "$SRC/deploy/indexnow.sh" || true
   if [ -f /var/lib/raazdar/admin.key ]; then
     # the key is no longer printed here (it ended up in screenshots); show it only when asked
-    echo "🔑 Owner panel: https://$(grep -oE '^[a-z0-9.-]+\.[a-z]{2,}' /etc/caddy/Caddyfile 2>/dev/null | head -1 || echo raazdar.app)/admin  ·  admin key: cat /var/lib/raazdar/admin.key  ·  turn on two-step sign-in in Security & server"
+    echo "🔑 Owner panel: https://$( (grep -qE '^raazdar\.app' /etc/caddy/Caddyfile 2>/dev/null && echo raazdar.app) || grep -oE '^[a-z0-9.-]+\.[a-z]{2,}' /etc/caddy/Caddyfile 2>/dev/null | head -1 || echo raazdar.app)/admin  ·  admin key: cat /var/lib/raazdar/admin.key  ·  turn on two-step sign-in in Security & server"
     echo "   (keep it secret; to change it: rm /var/lib/raazdar/admin.key && systemctl restart ghostchat)"
   fi
 else
