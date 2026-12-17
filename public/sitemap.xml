@@ -2,7 +2,7 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
   <url>
     <loc>https://raazdar.app/</loc>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-17</lastmod>
     <changefreq>weekly</changefreq>
     <priority>1.0</priority>
     <xhtml:link rel="alternate" hreflang="en-IN" href="https://raazdar.app/"/>
@@ -11,43 +11,43 @@
   </url>
   <url>
     <loc>https://raazdar.app/features</loc>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-17</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.9</priority>
   </url>
   <url>
     <loc>https://raazdar.app/quantum</loc>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-17</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.9</priority>
   </url>
   <url>
     <loc>https://raazdar.app/security</loc>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-17</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.8</priority>
   </url>
   <url>
     <loc>https://raazdar.app/whitepaper</loc>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-17</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.6</priority>
   </url>
   <url>
     <loc>https://raazdar.app/download</loc>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-17</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.9</priority>
   </url>
   <url>
     <loc>https://raazdar.app/plus</loc>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-17</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.8</priority>
   </url>
   <url>
     <loc>https://raazdar.app/faq</loc>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-17</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.8</priority>
     <xhtml:link rel="alternate" hreflang="en-IN" href="https://raazdar.app/faq"/>
@@ -56,7 +56,7 @@
   </url>
   <url>
     <loc>https://raazdar.app/privacy</loc>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-17</lastmod>
     <changefreq>yearly</changefreq>
     <priority>0.4</priority>
     <xhtml:link rel="alternate" hreflang="en-IN" href="https://raazdar.app/privacy"/>
@@ -65,85 +65,85 @@
   </url>
   <url>
     <loc>https://raazdar.app/terms</loc>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-17</lastmod>
     <changefreq>yearly</changefreq>
     <priority>0.3</priority>
   </url>
   <url>
     <loc>https://raazdar.app/report</loc>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-17</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.5</priority>
   </url>
   <url>
     <loc>https://raazdar.app/contact</loc>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-17</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.5</priority>
   </url>
   <url>
     <loc>https://raazdar.app/signin</loc>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-17</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.6</priority>
   </url>
   <url>
     <loc>https://raazdar.app/about</loc>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-17</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.5</priority>
   </url>
   <url>
     <loc>https://raazdar.app/transparency</loc>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-17</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.4</priority>
   </url>
   <url>
     <loc>https://raazdar.app/law-enforcement</loc>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-17</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.4</priority>
   </url>
   <url>
     <loc>https://raazdar.app/child-safety</loc>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-17</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.4</priority>
   </url>
   <url>
     <loc>https://raazdar.app/changelog</loc>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-17</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.5</priority>
   </url>
   <url>
     <loc>https://raazdar.app/press</loc>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-17</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.3</priority>
   </url>
   <url>
     <loc>https://raazdar.app/status</loc>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-17</lastmod>
     <changefreq>daily</changefreq>
     <priority>0.3</priority>
   </url>
   <url>
     <loc>https://raazdar.app/bug-bounty</loc>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-17</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.5</priority>
   </url>
   <url>
     <loc>https://raazdar.app/audit</loc>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-17</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.5</priority>
   </url>
   <url>
     <loc>https://raazdar.app/hi</loc>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-17</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.8</priority>
     <xhtml:link rel="alternate" hreflang="en-IN" href="https://raazdar.app/"/>
@@ -152,7 +152,7 @@
   </url>
   <url>
     <loc>https://raazdar.app/hi/faq</loc>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-17</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.6</priority>
     <xhtml:link rel="alternate" hreflang="en-IN" href="https://raazdar.app/faq"/>
@@ -161,7 +161,7 @@
   </url>
   <url>
     <loc>https://raazdar.app/hi/privacy</loc>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-17</lastmod>
     <changefreq>yearly</changefreq>
     <priority>0.3</priority>
     <xhtml:link rel="alternate" hreflang="en-IN" href="https://raazdar.app/privacy"/>
@@ -170,25 +170,25 @@
   </url>
   <url>
     <loc>https://raazdar.app/whatsapp-alternative</loc>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-17</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.9</priority>
   </url>
   <url>
     <loc>https://raazdar.app/scam-check</loc>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-17</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.9</priority>
   </url>
   <url>
     <loc>https://raazdar.app/for-business</loc>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-17</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.9</priority>
   </url>
   <url>
     <loc>https://raazdar.app/private</loc>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-17</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.7</priority>
   </url>
