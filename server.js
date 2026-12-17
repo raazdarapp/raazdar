@@ -262,6 +262,7 @@ const blobs = new Map(); let blobBytes = 0;
 setInterval(() => { const now = Date.now(); for (const [k, v] of blobs) if (v.exp < now) { blobBytes -= v.buf.length; blobs.delete(k); } }, 10 * 60 * 1000);
 // Audit 2026-11 M2: uploads need a one-time token that only a signed-in ID can get (over its inbox socket),
 // with a daily allowance per ID, so nobody can fill the file store anonymously.
+const UP_PER_ID = 24, UP_TOTAL = 20000;
 const upTokens = new Map(), upUse = new Map(); // token -> {uid, kind, exp}; uid -> {day, bytes, moves}
 const today = () => Math.floor(Date.now() / 864e5);
 function useOf(uid) { let u = upUse.get(uid); if (!u || u.day !== today()) { u = { day: today(), bytes: 0, moves: 0 }; upUse.set(uid, u); } return u; }
@@ -525,7 +526,9 @@ const wasStaff = (id) => !!(plans.priv && (plans.priv.staff || []).includes(memH
 // Each letter is encrypted on the writer's phone to one heir's identity key: this server can't read it and
 // doesn't know who wrote it. It keeps only: the sealed letters, the heirs' IDs, the check-in period, the last
 // check-in time and a hash of the writer's secret token. Kept on disk (plans.json) so a reboot can't lose them.
-const LEG_MAX_VAULTS = 5000, LEG_BLOB = 96 * 1024, LEG_DAY = +process.env.LEGACY_DAY_MS || 864e5; // LEGACY_DAY_MS only shortens "a day" for tests
+const LEG_MAX_VAULTS = 5000, LEG_TOTAL = +process.env.LEGACY_TOTAL_BYTES || 150 * 1024 * 1024, LEG_BLOB = 96 * 1024, LEG_DAY = +process.env.LEGACY_DAY_MS || 864e5; // LEGACY_DAY_MS only shortens "a day" for tests
+const legRate = new Map(); setInterval(() => legRate.clear(), 3600e3).unref(); // new or changed vaults per hour (RAM only, never logged)
+const legBytes = () => { let n = 0; for (const v of Object.values((plans && plans.legacy) || {})) for (const it of v.items || []) n += it.blob.length; return n; };
 const legTok = (t) => createHash("sha256").update("rz-legacy:" + String(t || "")).digest("hex");
 function legacyTick() {
   if (!plans || !plans.legacy) return; const now = Date.now(); let changed = false;
@@ -649,9 +652,10 @@ const server = http.createServer(async (req, res) => {
       if (!isPrivate()) return sendJson(res, 404, { error: "Not a private server" });
       const id = String(b.id || "").toUpperCase(), ts = +b.ts, op = String(b.op || ""), body = b.body && typeof b.body === "object" ? b.body : {}, u = validId(id) && db.users[id];
       // every request is signed by the member's own identity key: no passwords on phones, and replays are refused
-      if (!u || !Number.isFinite(ts) || Math.abs(Date.now() - ts) > 120e3 || typeof b.sig !== "string" || famSeen.has(b.sig)) return sendJson(res, 401, { error: "Not signed in" });
+      if (!u || !Number.isFinite(ts) || Math.abs(Date.now() - ts) > 120e3 || typeof b.sig !== "string") return sendJson(res, 401, { error: "Not signed in" });
       if (!(await verify(unb64(u.sign), b.sig, new TextEncoder().encode(`rzfam1|${id}|${ts}|${op}|${JSON.stringify(body)}`)))) return sendJson(res, 401, { error: "Not signed in" });
-      famSeen.add(b.sig);
+      { const fk = createHash("sha256").update(`${id}|${ts}|${op}|${JSON.stringify(body)}`).digest("hex"); // an ECDSA signature can be re-encoded, the message can't
+        if (famSeen.has(fk)) return sendJson(res, 401, { error: "Not signed in" }); famSeen.add(fk); }
       const P = plans.priv, admin = (P.admins || []).includes(id), now = Date.now();
       if (op === "whoami") return sendJson(res, 200, { admin, name: P.name || "", admins: P.admins || [], notice: plans.notice || "", dir: P.dir || null, rule: P.rule || null, staff: !!u.staff });
       if (!admin) return sendJson(res, 403, { error: "Only family admins can do this" });
@@ -694,7 +698,7 @@ const server = http.createServer(async (req, res) => {
       await plansReady; plans.legacy = plans.legacy || {};
       let b; try { b = await readBody(req, 1200 * 1024); } catch { return sendJson(res, 413, { error: "Too large" }); }
       const tok = typeof b.token === "string" && /^[A-Za-z0-9_-]{32,64}$/.test(b.token) ? b.token : null; if (!tok) return sendJson(res, 400, { error: "bad request" });
-      const v = typeof b.vid === "string" ? plans.legacy[b.vid] : null, owns = v && crypto.timingSafeEqual(Buffer.from(v.tok), Buffer.from(legTok(tok)));
+      const v = typeof b.vid === "string" && Object.hasOwn(plans.legacy, b.vid) ? plans.legacy[b.vid] : null, owns = v && crypto.timingSafeEqual(Buffer.from(v.tok), Buffer.from(legTok(tok)));
       if (b.action === "checkin") { if (!owns) return sendJson(res, 404, { error: "gone" }); v.last = Date.now(); savePlans(); return sendJson(res, 200, { next: v.last + v.every * LEG_DAY }); }
       if (b.action === "delete") { if (owns) { delete plans.legacy[b.vid]; savePlans(); } return sendJson(res, 200, { ok: true }); }
       if (b.action !== "put") return sendJson(res, 400, { error: "bad request" });
@@ -703,6 +707,12 @@ const server = http.createServer(async (req, res) => {
       if (!every || !items.length) return sendJson(res, 400, { error: "Choose at least one heir and a period" });
       if (b.vid && v && !owns) return sendJson(res, 403, { error: "forbidden" });
       if (!v && Object.keys(plans.legacy).length >= LEG_MAX_VAULTS) return sendJson(res, 503, { error: "Please try again later" });
+      { // security report fix (Dec 2026): vaults need no account, so cap how fast and how much anyone can store
+        const ra = String(req.socket.remoteAddress || ""), proxied = /^(127\.|::1$|::ffff:127\.)/.test(ra), key = proxied ? "proxy" : ra, n = (legRate.get(key) || 0) + 1; legRate.set(key, n);
+        if (n > (proxied ? +process.env.LEGACY_RATE_PROXY || 120 : 20)) return sendJson(res, 429, { error: "Too many tries. Please try again in an hour." });
+        const size = items.reduce((a, it) => a + it.blob.length, 0), old = v ? v.items.reduce((a, it) => a + it.blob.length, 0) : 0;
+        if (legBytes() - old + size > LEG_TOTAL) return sendJson(res, 503, { error: "Please try again later" });
+      }
       const vid = v ? b.vid : crypto.randomBytes(12).toString("base64url");
       plans.legacy[vid] = { tok: legTok(tok), every, last: Date.now(), items: items.map((it) => ({ to: it.to, blob: it.blob })) };
       savePlans(); return sendJson(res, 200, { vid, next: Date.now() + every * LEG_DAY });
@@ -828,8 +838,9 @@ const server = http.createServer(async (req, res) => {
       await plansReady;
       if (req.method !== "POST" || req.headers.origin && req.headers.origin !== "https://" + (req.headers.host || "") && req.headers.origin !== "http://" + (req.headers.host || "")) return sendJson(res, 403, { error: "forbidden" });
       const now = Date.now();
-      if (adminLock.until > now) return sendJson(res, 429, { error: "Locked for a few minutes after wrong keys" });
       const op0 = url.pathname.slice(11), tok = String(req.headers["x-admin-session"] || ""), sess = tok && adminSessions.get(tok);
+      // the lock stops key guessing; it must not throw out an owner who is already signed in (security fix, Dec 2026)
+      if (adminLock.until > now && !(sess && sess.exp > now)) return sendJson(res, 429, { error: "Locked for a few minutes after wrong keys" });
       let key = ""; try { key = fs.readFileSync(ADMIN_FILE, "utf8").trim(); } catch {}
       const given = Buffer.from(String(req.headers["x-admin-key"] || "")), want = Buffer.from(key);
       const keyOk = !!key && given.length === want.length && crypto.timingSafeEqual(given, want), tsec = totpSecret();
@@ -1304,6 +1315,9 @@ wss.on("connection", (ws) => {
     }
     if (m.t === "uptoken") { // one-time upload permission for a large file ("blob") or a device move ("move")
       const kind = m.kind === "move" ? "move" : "blob", token = randomId().replace(/[+/=]/g, "").slice(0, 32);
+      // security fix (Dec 2026): unused tokens used to pile up without limit (memory exhaustion)
+      let mine = 0; for (const x of upTokens.values()) if (x.uid === ws.uid && x.exp > Date.now()) mine++;
+      if (mine >= UP_PER_ID || upTokens.size >= UP_TOTAL) return ws.send(JSON.stringify({ t: "uptoken", kind, error: "busy" }));
       upTokens.set(token, { uid: ws.uid, kind, tier: ws.tier || "free", exp: Date.now() + 10 * 60 * 1000 });
       return ws.send(JSON.stringify({ t: "uptoken", kind, token }));
     }

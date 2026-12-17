@@ -36,6 +36,13 @@ jobs:
           sleep 3
           PORT=4001 python security/feature_blob_quota.py | tee q.txt
           if grep -q "^FAIL" q.txt; then echo "::error::Upload allowance can be bypassed"; exit 1; fi
+      - name: Self-audit fixes hold (Legacy limits, upload tokens, owner-panel lock)
+        run: |
+          export LIC_DIR=$(mktemp -d)
+          LEGACY_RATE_PROXY=5 LEGACY_TOTAL_BYTES=200000 PORT=4002 node server.js > /tmp/s.log 2>&1 &
+          sleep 3
+          PORT=4002 python security/feature_security_dec.py | tee s.txt
+          if grep -q "^FAIL" s.txt; then echo "::error::A self-audit regression failed"; exit 1; fi
       - name: Fuzz the server (hostile and random messages)
         run: |
           python security/fuzz_server.py 3999 4000 | tee fuzz.txt
