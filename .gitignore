@@ -2,3 +2,11 @@ node_modules
 data.json*
 .state/
 public/ota-base.json
+
+# signing keys never go in the repository (security report, Dec 2026)
+*.p12
+*.jks
+*.keystore
+*.pfx
+*.p8
+*.pem

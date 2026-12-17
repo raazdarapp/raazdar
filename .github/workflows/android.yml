@@ -1,7 +1,9 @@
 # Builds the Raazdar Android app (APK) in the cloud and publishes it as a release.
-# Official releases are signed with Raazdar's permanent key (android/gc-release.p12, itself locked
-# with a strong password kept only in the GC_KEYSTORE_PASS repository secret), so every update
-# installs over the previous one and anyone can verify the app is genuine.
+# Official releases are signed with Raazdar's permanent key. The key file is NOT in the repository:
+# it lives only in the GC_KEYSTORE_B64 secret (base64 of the .p12) and its password only in
+# GC_KEYSTORE_PASS, so every update installs over the previous one and anyone can verify the app is
+# genuine (certificate fingerprint pinned below). Security report RZ-BB-2026-12: the file was public
+# until 17 Dec 2026; see docs/SIGNING.md "Android key".
 name: Build Android APK
 on:
   workflow_dispatch:
@@ -29,16 +31,24 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.13"
-      - name: Check for the signing password
+      - name: Load the signing key from secrets (never from the repository)
         id: sign
         env:
           PW: ${{ secrets.GC_KEYSTORE_PASS }}
-        run: if [ -n "$PW" ]; then echo "ok=true" >> "$GITHUB_OUTPUT"; else echo "ok=false" >> "$GITHUB_OUTPUT"; echo "::warning::GC_KEYSTORE_PASS secret is missing, so this build is NOT published as an official release."; fi
+          KS: ${{ secrets.GC_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$PW" ] && [ -n "$KS" ]; then
+            umask 077; printf '%s' "$KS" | base64 -d > "$RUNNER_TEMP/rz-release.p12"
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::GC_KEYSTORE_B64 or GC_KEYSTORE_PASS secret is missing, so this build is NOT published as an official release."
+          fi
       - name: Stamp the built-in app version (signed instant updates must be newer than this)
         run: echo "{\"seq\":$(git log -1 --format=%ct),\"native\":$(git log -1 --format=%ct -- android)}" > public/ota-base.json
       - name: Build release APK
         env:
-          GC_KEYSTORE: ${{ steps.sign.outputs.ok == 'true' && format('{0}/android/gc-release.p12', github.workspace) || '' }}
+          GC_KEYSTORE: ${{ steps.sign.outputs.ok == 'true' && format('{0}/rz-release.p12', runner.temp) || '' }}
           GC_KEYSTORE_PASS: ${{ secrets.GC_KEYSTORE_PASS }}
           GC_KEY_ALIAS: ghostchat
           GC_KEY_PASS: ${{ secrets.GC_KEYSTORE_PASS }}
@@ -101,3 +111,6 @@ jobs:
           releaseFiles: Raazdar-playstore.aab
           track: internal
           status: draft
+      - name: Remove the signing key from the build machine
+        if: always()
+        run: rm -f "$RUNNER_TEMP/rz-release.p12"

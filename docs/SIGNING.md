@@ -45,3 +45,18 @@ Needs the Apple Developer account (the same one as the iPhone app).
    in Play Console.
 
 The APK on GitHub keeps being signed with Raazdar's own key (`GC_KEYSTORE_PASS`), unchanged.
+
+## Android key (security report, 17 Dec 2026)
+
+Until 17 Dec 2026 the Android signing keystore (`android/gc-release.p12`) was in the public
+repository, protected only by its password (PBKDF2-SHA256, 10,000 rounds). It has been removed; the
+build now reads it from the `GC_KEYSTORE_B64` secret. Anyone who copied the old file still needs the
+password, so the risk depends entirely on that password being long and random.
+
+- If `GC_KEYSTORE_PASS` was generated randomly (20+ characters), guessing it is not feasible.
+- If it was ever something memorable, rotate the key (below) before the Play Store launch.
+
+**Key rotation (planned with the Play Store launch):** create a new key, sign a rotation proof with
+the old one (`apksigner rotate`, APK Signature Scheme v3.1), and publish releases with the lineage,
+so installed apps accept the new key on Android 9+. Then retire the old key. In Play Console, use
+Play App Signing with the new key as the upload key.
