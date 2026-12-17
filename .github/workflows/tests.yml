@@ -50,6 +50,10 @@ jobs:
           sleep 3
           PORT=4003 python security/feature_security_dec2.py | tee r.txt
           if grep -q "^FAIL" r.txt; then echo "::error::A self-audit regression failed"; exit 1; fi
+      - name: Replayed public keys can't roll back a prekey
+        run: |
+          python security/feature_security_dec3.py | tee k.txt
+          if grep -q "^FAIL" k.txt; then echo "::error::Prekey rollback regression"; exit 1; fi
       - name: Fuzz the server (hostile and random messages)
         run: |
           python security/fuzz_server.py 3999 4000 | tee fuzz.txt

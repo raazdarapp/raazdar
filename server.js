@@ -179,7 +179,7 @@ function loadVapid() {
   if (file) try { fs.writeFileSync(file, JSON.stringify({ pub: vapid.pub, pem: privateKey.export({ format: "pem", type: "pkcs8" }) }), { mode: 0o600 }); } catch {}
 }
 loadVapid();
-const validPushUrl = (u) => { try { const x = new URL(u); return x.protocol === "https:" && PUSH_HOSTS.test(x.hostname) && u.length < 800; } catch { return false; } };
+const validPushUrl = (u) => { try { const x = new URL(u); return x.protocol === "https:" && !x.port && !x.username && !x.password && PUSH_HOSTS.test(x.hostname) && u.length < 800; } catch { return false; } };
 // Signing certificates of the official Android app (the APK key; add Google Play's app-signing key here once on Play).
 const ANDROID_CERTS = ["7D:9F:64:47:32:76:9B:E5:71:C2:A0:63:15:16:8A:84:4E:CA:64:34:CA:54:77:7B:28:63:CC:51:D1:13:60:CF"]
   .concat(String(process.env.ANDROID_CERTS || "").split(",").map((x) => x.trim().toUpperCase()).filter((x) => /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(x)));
@@ -226,6 +226,8 @@ function sendPush(id, ring) {
 // server writes one word ("call" or "msg") down it. The server stores only a hash of the secret.
 const WAKE_RE = /^[A-Za-z0-9_-]{32,64}$/, MAX_WAKE = MAX_CONNS;
 const wakeConns = new Map(); // hash -> response
+let wakeIdx = { t: 0, set: new Set() }; // which wake hashes exist, rebuilt at most every 5 s (was: a scan of every ID per request)
+const wakeKnown = (h) => { if (Date.now() - wakeIdx.t > 5000) { const set = new Set(); for (const u of Object.values(db.users)) if (u.wake) set.add(u.wake); wakeIdx = { t: Date.now(), set }; } return wakeIdx.set.has(h); };
 const wakeHash = (t) => crypto.createHash("sha256").update("rz-wake|" + t).digest("hex");
 function wakeSend(u, what) {
   const res = u && u.wake && wakeConns.get(u.wake); if (!res) return;
@@ -234,7 +236,7 @@ function wakeSend(u, what) {
 function wakeOpen(req, res, token) {
   if (!WAKE_RE.test(token)) { res.writeHead(404); return res.end(); }
   const h = wakeHash(token);
-  if (!Object.values(db.users).some((u) => u.wake === h)) { res.writeHead(404, { "Cache-Control": "no-store" }); return res.end(); }
+  if (!wakeKnown(h)) { res.writeHead(404, { "Cache-Control": "no-store" }); return res.end(); }
   if (wakeConns.size >= MAX_WAKE && !wakeConns.has(h)) { res.writeHead(503, { "Retry-After": "600" }); return res.end(); }
   const old = wakeConns.get(h); if (old) try { old.end(); } catch {}
   res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Accel-Buffering": "no" });
@@ -529,7 +531,7 @@ const wasStaff = (id) => !!(plans.priv && (plans.priv.staff || []).includes(memH
 // check-in time and a hash of the writer's secret token. Kept on disk (plans.json) so a reboot can't lose them.
 const LEG_MAX_VAULTS = 5000, LEG_TOTAL = +process.env.LEGACY_TOTAL_BYTES || 150 * 1024 * 1024, LEG_BLOB = 96 * 1024, LEG_DAY = +process.env.LEGACY_DAY_MS || 864e5; // LEGACY_DAY_MS only shortens "a day" for tests
 const legRate = new Map(); setInterval(() => legRate.clear(), 3600e3).unref(); // new or changed vaults per hour (RAM only, never logged)
-const legBytes = () => { let n = 0; for (const v of Object.values((plans && plans.legacy) || {})) for (const it of v.items || []) n += it.blob.length; return n; };
+const legBytes = () => { let n = 0; for (const v of Object.values((plans && plans.legacy) || {})) for (const it of v.items || []) n += it.blob.length; for (const l of Object.values((plans && plans.legacyOut) || {})) for (const x of l) n += x.blob.length; return n; }; // released letters still waiting count too
 const legTok = (t) => createHash("sha256").update("rz-legacy:" + String(t || "")).digest("hex");
 function legacyTick() {
   if (!plans || !plans.legacy) return; const now = Date.now(); let changed = false;
@@ -744,7 +746,14 @@ const server = http.createServer(async (req, res) => {
       // post-quantum identity signing key (ML-DSA-87, 7.13), vouched for by the classic identity key
       if (typeof dsa === "string" && typeof dsig === "string" && unb64(dsa).length === DSA_PK_LEN && (await verify(signRaw, dsig, concat(new TextEncoder().encode("rzdsa1|"), unb64(dsa))))) Object.assign(ik, { dsa, dsig });
       if (!u) { db.users[id] = { sign, ecdh, sig, spk: pubSpk(spk), ...ik, ...(rec ? { consent: rec } : {}) }; if (plans) { dayRec().ids++; dailyDirty = true; } }
-      else if (u.sign === sign) { u.ecdh = ecdh; u.sig = sig; u.spk = pubSpk(spk); Object.assign(u, ik); if (rec) u.consent = rec; }
+      else if (u.sign === sign) {
+        // Security fix (Dec 2026): everything in this request is public (anyone can fetch it from /api/keys), so for an
+        // ID the server already knows it must not REPLACE keys, or anyone could roll a user back to an old prekey.
+        // Keys change only over the signed-in connection ("spk"); the app re-sends its current prekey when it connects.
+        if (!u.spk) u.spk = pubSpk(spk);
+        for (const k of ["ikem", "isig", "dsa", "dsig"]) if (ik[k] && !u[k]) u[k] = ik[k];
+        if (rec && (!u.consent || rec.ts > u.consent.ts)) u.consent = rec;
+      }
       if (inv) { inv[1].used = Date.now(); if (inv[1].role === "staff") db.users[id].staff = true; memberAdd(id, inv[1].role === "staff"); savePlans(); save(); }
       else if (isPrivate()) { if (!isMember(id)) { memberAdd(id, false); savePlans(); } if (wasStaff(id) && !db.users[id].staff) { db.users[id].staff = true; save(); } } // a member re-registering after a reboot or a move // which ID used which invite is deliberately not recorded; only that a staff invite makes a staff ID
       save();
@@ -770,7 +779,7 @@ const server = http.createServer(async (req, res) => {
         u = db.users[id] = { sign, ecdh, sig, spk: null };
       }
       setDevList(u, id, dl);
-      u.devs[dev] = { spk: pubSpk(spk) }; save();
+      if (!(u.devs && u.devs[dev] && u.devs[dev].spk)) { u.devs[dev] = { spk: pubSpk(spk) }; save(); } // same rule as /api/register: no replayed prekeys
       return sendJson(res, 200, { id, dev });
     }
     if (req.method === "POST" && url.pathname === "/api/report") { // reports & grievances from the website or the app
@@ -1347,8 +1356,8 @@ wss.on("connection", (ws) => {
     }
     if (m.t === "wake") { // Android app: ring when closed (null = off). Only a hash of the secret is kept.
       const u = db.users[ws.uid]; if (!u) return;
-      if (m.token === null) { const c = u.wake && wakeConns.get(u.wake); if (c) try { c.end(); } catch {} delete u.wake; }
-      else if (WAKE_RE.test(String(m.token || ""))) u.wake = wakeHash(String(m.token));
+      if (m.token === null) { const c = u.wake && wakeConns.get(u.wake); if (c) try { c.end(); } catch {} delete u.wake; wakeIdx.t = 0; }
+      else if (WAKE_RE.test(String(m.token || ""))) { u.wake = wakeHash(String(m.token)); wakeIdx.t = 0; }
       save(); return;
     }
     if (m.t === "spk") { // rotate signed prekey (forward secrecy)
@@ -1417,7 +1426,7 @@ wss.on("connection", (ws) => {
       for (const d of Object.keys((u && u.devs) || {})) dropQueue(ws.uid + "." + d);
       for (const ws2 of wss.clients) if (ws2.uid === ws.uid && ws2.dev) try { ws2.close(4004, "unlinked"); } catch {}
       if (u && u.dl) { gone.set(ws.uid, Date.now()); for (const [k, t] of gone) if (Date.now() - t > 30 * 864e5) gone.delete(k); }
-      delete db.users[ws.uid]; dropQueue(ws.uid); save();
+      delete db.users[ws.uid]; dropQueue(ws.uid); save(); wakeIdx.t = 0;
       ws.send(JSON.stringify({ t: "deleted" })); ws.close();
     }
   }
