@@ -30,6 +30,12 @@ jobs:
         run: |
           python security/attack_server.py 3999 | tee result.txt
           if grep -q "\[FAIL\]" result.txt; then echo "::error::A security test failed"; exit 1; fi
+      - name: Upload allowance holds for chunked and parallel uploads (bug bounty regression)
+        run: |
+          FREE_BLOB=1048576 FREE_DAILY=5242880 BLOB_TOTAL=31457280 LIC_DIR=$(mktemp -d) PORT=4001 node server.js > /tmp/q.log 2>&1 &
+          sleep 3
+          PORT=4001 python security/feature_blob_quota.py | tee q.txt
+          if grep -q "^FAIL" q.txt; then echo "::error::Upload allowance can be bypassed"; exit 1; fi
       - name: Fuzz the server (hostile and random messages)
         run: |
           python security/fuzz_server.py 3999 4000 | tee fuzz.txt

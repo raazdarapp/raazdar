@@ -275,7 +275,9 @@ function readRaw(req, limit) {
   return new Promise((resolve, reject) => {
     const chunks = []; let size = 0;
     req.on("data", (c) => { size += c.length; if (size > limit) { const e = new Error("big"); e.code = 413; reject(e); req.pause(); } else chunks.push(c); });
-    req.on("end", () => resolve(Buffer.concat(chunks))); req.on("error", reject);
+    let done = false;
+    req.on("end", () => { done = true; resolve(Buffer.concat(chunks)); }); req.on("error", reject);
+    req.on("close", () => { if (!done) { const e = new Error("aborted"); e.code = 400; reject(e); } }); // a dropped upload releases its reservation
   });
 }
 
@@ -791,14 +793,23 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === "POST" && url.pathname === "/api/blob") {
       const tok = takeToken(req, "blob"); if (!tok) return sendJson(res, 401, { error: "upload token required" });
-      const len = +req.headers["content-length"] || 0, lim = limitsOf(tok.tier), max = Math.min(BLOB_MAX, lim.blob + 64);
+      // Bug bounty fix (Dec 2026): never trust the stated size. A chunked upload has no Content-Length, and
+      // parallel uploads used to all pass the check before any of them was counted. Now the most this upload
+      // could be (its Content-Length, or the per-file cap when none is given) is RESERVED against both the
+      // person's daily allowance and the shared store before the body is read, and settled to the real size after.
+      const cl = req.headers["content-length"], lim = limitsOf(tok.tier), max = Math.min(BLOB_MAX, lim.blob + 64);
+      const len = cl !== undefined ? +cl : max;
+      if (!Number.isFinite(len) || len < 0) return sendJson(res, 400, { error: "bad request" });
       if (len > max) { const e = new Error("big"); e.code = 413; throw e; }
       const use = useOf(tok.uid); if (use.bytes + len > lim.daily) return sendJson(res, 429, { error: "daily limit" });
       if (blobBytes + len > BLOB_TOTAL || memTight()) return sendJson(res, 503, { error: "busy" });
-      const buf = await readRaw(req, max);
-      if (buf.length < 28 || blobBytes + buf.length > BLOB_TOTAL) return sendJson(res, 400, { error: "bad request" });
+      use.bytes += len; blobBytes += len; // reserved
+      let buf;
+      try { buf = await readRaw(req, len); } catch (e) { use.bytes -= len; blobBytes -= len; throw e; }
+      if (buf.length < 28) { use.bytes -= len; blobBytes -= len; return sendJson(res, 400, { error: "bad request" }); }
+      use.bytes += buf.length - len; blobBytes += buf.length - len; // settle to the real size
       const id = randomId().replace(/[+/=]/g, "").slice(0, 32);
-      blobs.set(id, { buf, exp: Date.now() + BLOB_TTL, left: 64 }); blobBytes += buf.length; use.bytes += buf.length;
+      blobs.set(id, { buf, exp: Date.now() + BLOB_TTL, left: 64 });
       return sendJson(res, 200, { id });
     }
     if (req.method === "GET" && url.pathname.startsWith("/api/blob/")) {
