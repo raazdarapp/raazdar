@@ -43,6 +43,13 @@ jobs:
           sleep 3
           PORT=4002 python security/feature_security_dec.py | tee s.txt
           if grep -q "^FAIL" s.txt; then echo "::error::A self-audit regression failed"; exit 1; fi
+      - name: A code redeems once, even sent twice at once; Buy flood cap
+        run: |
+          export LIC_DIR=$(mktemp -d)
+          RAZORPAY_KEY_ID=rzp_test RAZORPAY_KEY_SECRET=testsecret PORT=4003 node -r ./security/rzp-mock.js server.js > /tmp/r.log 2>&1 &
+          sleep 3
+          PORT=4003 python security/feature_security_dec2.py | tee r.txt
+          if grep -q "^FAIL" r.txt; then echo "::error::A self-audit regression failed"; exit 1; fi
       - name: Fuzz the server (hostile and random messages)
         run: |
           python security/fuzz_server.py 3999 4000 | tee fuzz.txt

@@ -12,6 +12,7 @@ https.request = function (opts, cb) {
   req.write = (d) => { body += d; }; req.destroy = () => {};
   req.end = (d) => { if (d) body += d; setImmediate(() => {
     let out;
+    if (!opts.auth || !/^rzp_[^:]+:.{6,}$/.test(opts.auth)) { const res = new PassThrough(); res.statusCode = 401; cb(res); return res.end(JSON.stringify({ error: { description: "Authentication failed" } })); } // like the real API
     if (opts.method === "POST") { const b = JSON.parse(body || "{}"); const id = "plink_" + Math.random().toString(36).slice(2, 12); links.set(id, b); out = { id, short_url: `https://rzp.io/i/${id}?ref=${b.reference_id}`, notes: b.notes }; }
     else { const id = opts.path.split("/").pop(); out = { id, notes: (links.get(id) || {}).notes || {} }; }
     const res = new PassThrough(); res.statusCode = 200; cb(res); res.end(JSON.stringify(out));

@@ -459,6 +459,7 @@ const orgIdOf = (orgPub) => createHash("sha256").update(unb64(orgPub)).digest("h
 const MONTH = 30.44 * 864e5;
 const seatsInUse = new Map(); // RAM only: "org:seat" -> {id, cid, t} so one seat can't be shared by many IDs at once
 const redeemFails = new Map(); // uid -> {t, n}
+const redeeming = new Set(); // codes being redeemed right now: the same code sent twice at once counts once (security fix, Dec 2026)
 async function planFor(ws, m) { // a phone shows its pass (and, for Work members, its seat certificate)
   const now = Date.now(), p = m.pass;
   if (!(await passOk(p)) || +p.exp < now) return { tier: "free", error: p ? "expired" : undefined };
@@ -559,11 +560,12 @@ const PRICE_BASE = { "plus-1": +process.env.PRICE_PLUS_1 || 79, "plus-12": +proc
 // at the founding price keep it on renewal: the owner issues their renewal at that price from the owner panel.
 const FOUNDING_UNTIL = Date.parse((process.env.FOUNDING_UNTIL || "2027-03-31") + "T23:59:59+05:30") || 0;
 const FOUNDING = { "work-1": +process.env.PRICE_WORK_F1 || 199, "work-12": +process.env.PRICE_WORK_F12 || 1899 };
-const PRICE = {};
+const PRICE = Object.create(null); // no inherited names ("constructor", "toString") can pass as a plan
 const refreshPrice = () => Object.assign(PRICE, PRICE_BASE, Date.now() <= FOUNDING_UNTIL ? FOUNDING : {});
 refreshPrice(); setInterval(refreshPrice, 3600e3).unref();
 const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const payRefs = new Map(); // ref -> {plan, seats, t}
+const buyRate = { t: 0, n: 0 }, BUY_PER_MIN = +process.env.BUY_PER_MIN || 30, PAYREFS_MAX = 20000; // each /buy creates a Razorpay link: cap the flood (security fix, Dec 2026)
 function rzp(method, pathName, body) {
   return new Promise((resolve, reject) => {
     const data = body ? JSON.stringify(body) : "";
@@ -1086,6 +1088,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "GET" && url.pathname === "/buy") { // start a payment, or fall back to the configured link
       const plan = String(url.searchParams.get("plan") || ""), seats = Math.max(1, Math.min(500, Math.floor(+url.searchParams.get("seats") || 1)));
       if (!PRICE[plan]) return sendJson(res, 400, { error: "bad plan" });
+      if (RZP.id && RZP.secret) { const t = Date.now(); if (t - buyRate.t > 60e3) { buyRate.t = t; buyRate.n = 0; } if (++buyRate.n > BUY_PER_MIN || payRefs.size >= PAYREFS_MAX) { res.setHeader("Retry-After", "60"); return payPage(res, "Payment", "<p>Lots of people are buying right now. Please try again in a minute.</p>", 429); } }
       if (!RZP.id || !RZP.secret) { const to = String(siteConfig().PAY_URL || "/contact"); res.writeHead(302, { Location: /^(https:|mailto:|upi:|\/)/.test(to) ? to : "/contact" }); return res.end(); }
       await plansReady;
       const ref = "rz" + crypto.randomBytes(9).toString("hex"), work = plan.startsWith("work"), amount = PRICE[plan] * (work ? seats : 1) * 100;
@@ -1379,7 +1382,9 @@ wss.on("connection", (ws) => {
       const sk = v.spent;
       // blind Plus codes rest on P-384 maths; whatever happens to that, codes can never be redeemed beyond the number paid for
       if (v.blind && (plans.redeemed[`plus-${v.months}m`] || 0) >= (plans.issued[`plus-${v.months}m`] || 0)) return ws.send(JSON.stringify({ t: "redeemed", error: "This code can't be checked right now. Write to us and we'll sort it out" }));
-      if (plans.spentSet.has(sk)) return ws.send(JSON.stringify({ t: "redeemed", error: "This code has already been used" }));
+      if (plans.spentSet.has(sk) || redeeming.has(sk)) return ws.send(JSON.stringify({ t: "redeemed", error: "This code has already been used" }));
+      redeeming.add(sk);
+      try {
       const su = Object.values(plans.setups || {}).find((x) => x.spent === sk); // a firm setup link stops working when it expires
       if (su && now > su.exp) return ws.send(JSON.stringify({ t: "redeemed", error: "This setup link has expired. Ask Raazdar for a new one" }));
       let orgPub;
@@ -1391,6 +1396,7 @@ wss.on("connection", (ws) => {
       const p = { id: ws.uid, tier: v.tier, exp: Math.round(base + v.months * MONTH), ...(v.tier === "work" ? { seats: seats + 1, org: orgPub } : {}) }; // +1: the admin's own seat
       plans.spentSet.add(sk); bump(plans.redeemed, `${v.tier}-${v.months}m`); savePlans();
       return ws.send(JSON.stringify({ t: "redeemed", pass: await signPass(p) }));
+      } finally { redeeming.delete(sk); }
     }
     if (m.t === "revoke") { // Work admin removes a colleague's seat (stored only as org + random certificate number)
       await plansReady;
