@@ -18,7 +18,7 @@
 // although Tor already encrypts and authenticates .onion connections. There we use our bundled,
 // audited implementation (pq.js), which is byte-for-byte compatible with the browser's own.
 const IS_ONION = /\.onion$/i.test(location.hostname);
-const APP_VER = "Raazdar 7.14.4"; // the one place the version lives (server, update script and error screen read it); bump sw.js cache too
+const APP_VER = "Raazdar 7.14.5"; // the one place the version lives (server, update script and error screen read it); bump sw.js cache too
 const BUILTIN_CRYPTO = !crypto.subtle && IS_ONION && !!(self.PQ && self.PQ.subtle);
 const subtle = crypto.subtle || (BUILTIN_CRYPTO ? self.PQ.subtle : undefined);
 const $ = (s) => document.querySelector(s);
@@ -940,7 +940,7 @@ async function onEnvelope(m, viaMesh) {
     persist(); renderList(); if (current === body.gid) renderMessages(); return;
   }
   if (k === "gleave") {
-    const g = (S.groups || {})[body.gid]; if (!g || !g.members.includes(from)) return;
+    const g = isGroup(body.gid) ? (S.groups || {})[body.gid] : null; if (!g || !g.members.includes(from)) return;
     g.members = g.members.filter((x) => x !== from);
     if (g.admin === from) g.admin = g.members[0] || null; // next member becomes admin
     sysMsg(g.gid, `${displayName(c)} left`); persist(); renderList(); if (current === g.gid) renderMessages(); return;
@@ -1005,7 +1005,7 @@ async function onEnvelope(m, viaMesh) {
   else if (k === "file" && body.blob && typeof body.blob === "object" && /^[A-Za-z0-9]{16,40}$/.test(body.blob.id) && unb64(String(body.blob.k || "")).length === 32 && unb64(String(body.blob.iv || "")).length === 12 && /^[0-9a-f]{64}$/.test(body.blob.h))
     msg = { mid, from, me: false, kind: "file", blob: { id: body.blob.id, k: body.blob.k, iv: body.blob.iv, h: body.blob.h }, name: String(body.fname || "file").replace(/[\\/\u0000-\u001f]/g, "_").slice(0, 80), mime: String(body.mime || "").slice(0, 80), size: Math.min(+body.size || 0, BIG_MAX), ts, exp, ...re };
   else if (k === "file" && typeof body.data === "string" && body.data.length < 2.9e6) { msg = { mid, from, me: false, kind: "file", data: body.data, name: String(body.fname || "file").replace(/[\\/\u0000-\u001f]/g, "_").slice(0, 80), mime: String(body.mime || "").slice(0, 80), size: +body.size || 0, ts, exp, ...re }; msg.verdict = fileVerdict(unb64(body.data), msg.name); }
-  else if (k === "voice" && typeof body.data === "string" && body.data.length < 1.6e6) msg = { mid, from, me: false, kind: "voice", data: body.data, mime: String(body.mime || "audio/mp4").slice(0, 60), dur: Math.min(600, +body.dur || 0), ts, exp, ...re };
+  else if (k === "voice" && typeof body.data === "string" && body.data.length < 1.6e6) msg = { mid, from, me: false, kind: "voice", data: body.data, mime: /^audio\/[a-z0-9.+-]{1,30}(;[ a-z0-9=.,"-]{0,60})?$/i.test(String(body.mime || "")) ? String(body.mime) : "audio/mp4", dur: Math.min(600, +body.dur || 0), ts, exp, ...re };
   else return;
   if (msg && msg.kind === "file" && msg.blob && !msg.verdict) { const v = fileVerdict(null, msg.name); if (v.level !== "ok") msg.verdict = v; } // name check now, full check after download
   if (msg) {
@@ -2699,7 +2699,8 @@ function groupLinkDialog(d) {
 }
 async function onGroupJoin(from, c, body) { // on the admin's phone
   const g = (S.groups || {})[body.gid]; if (!g || g.admin !== S.me.id || g.removed) return;
-  const l = g.links && g.links[String(body.t || "")], now = Date.now();
+  // security fix (Dec 2026): only the link's own entry counts; "__proto__"/"constructor" used to pass as a valid link
+  const t = String(body.t || ""), l = g.links && Object.hasOwn(g.links, t) && g.links[t] && typeof g.links[t] === "object" && Number.isFinite(g.links[t].x) ? g.links[t] : null, now = Date.now();
   if (g.members.includes(from)) return pushGroupState(g); // already in: just send the group again
   if (!l || l.x < now || l.used >= l.max) return post(c, { k: "gjoinno", gid: g.gid, mid: rid() }, null, g.gid).catch(() => {});
   if (g.members.length + 1 > lim().group) return post(c, { k: "gjoinno", gid: g.gid, full: 1, mid: rid() }, null, g.gid).catch(() => {});
@@ -4915,7 +4916,7 @@ function teamLinkDialog(d) {
     }, "primary"], ["Cancel", () => {}]]);
 }
 async function teamApprove(id, r) {
-  const o = S.org, l = (o.links || {})[r.t];
+  const o = S.org, l = o.links && Object.hasOwn(o.links, String(r.t || "")) ? o.links[r.t] : null;
   if (seatsUsed() >= seatsTotal()) { try { await post(await ensurePeer(id), { k: "org", op: "joinno", mid: rid(), why: "The organisation has no free seats. Ask the admin" }); } catch {} return; }
   if (l) { l.used++; }
   const c = S.contacts[id]; if (c) { c.request = false; if (!c.customName && r.name) c.customName = r.name; }
@@ -4923,7 +4924,7 @@ async function teamApprove(id, r) {
   persist(); renderList();
 }
 async function onJoinRequest(from, c, body) { // admin's app: someone tapped our team link
-  const o = S.org, l = (o.links || {})[body.t], now = Date.now();
+  const o = S.org, lt = String(body.t || ""), l = o.links && Object.hasOwn(o.links, lt) ? o.links[lt] : null, now = Date.now();
   const no = async (why) => { try { await post(c, { k: "org", op: "joinno", mid: rid(), why }); } catch {} };
   if (!l || l.by !== S.me.id) return no("This join link isn't valid any more. Ask for a new one");
   if (l.off) return no("This join link was cancelled. Ask for a new one");

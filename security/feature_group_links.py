@@ -44,6 +44,12 @@ async def main():
     await pd.wait_for_timeout(6000)
     rep(await pd.evaluate("g=>!(S.groups||{})[g]",gid) and await A.evaluate("([g,d])=>!S.groups[g].members.includes(d)",[gid,D.id]),"A cancelled link lets nobody in")
     rep(await until(pd,"g=>!(S.joining||{})[g]",gid,10000),"…and the person is told it expired")
+    # attacker who knows the group ID (from the cancelled link) sends built-in object names instead of a link code
+    for t in ("__proto__","constructor","toString"):
+        await pd.evaluate("async([a,g,t])=>{const c=await ensurePeer(a); await post(c,{k:'gjoin',gid:g,t,mid:rid(),name_:'x'},null,g)}",[A.id,gid,t])
+    await pd.wait_for_timeout(6000)
+    rep(await A.evaluate("([g,d])=>!S.groups[g].members.includes(d)",[gid,D.id]) and await pd.evaluate("g=>!(S.groups||{})[g]",gid),"Fake link codes (__proto__, constructor) let nobody in")
+    rep(await A.evaluate("()=>({}).used===undefined && (function(){}).used===undefined"),"…and don't change built-in objects on the admin's phone")
     rep(not errs,"No page errors",str(errs[:3]))
     print(f"{sum(R)}/{len(R)} passed"); await b.close()
 asyncio.run(main())
