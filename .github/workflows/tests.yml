@@ -54,6 +54,10 @@ jobs:
         run: |
           python security/feature_security_dec3.py | tee k.txt
           if grep -q "^FAIL" k.txt; then echo "::error::Prekey rollback regression"; exit 1; fi
+      - name: A payment makes one code ever; wrong 6-digit codes lock the owner panel
+        run: |
+          LIC_DIR=$(mktemp -d) PORT=4004 RZP_MOCK=./security/rzp-mock.js python security/feature_security_dec5.py | tee p.txt
+          if grep -q "^FAIL" p.txt; then echo "::error::Payment/2FA regression"; exit 1; fi
       - name: Fuzz the server (hostile and random messages)
         run: |
           python security/fuzz_server.py 3999 4000 | tee fuzz.txt

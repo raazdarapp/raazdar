@@ -68,6 +68,7 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Lets end-to-end encrypted Raazdar calls ring while the app is closed, using a private connection to Raazdar's own server instead of Google's push service" />
         </service>
+        <receiver android:name=".DeclineReceiver" android:exported="false" />
         <receiver android:name=".WakeReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

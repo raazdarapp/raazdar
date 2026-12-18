@@ -18,7 +18,7 @@
 // although Tor already encrypts and authenticates .onion connections. There we use our bundled,
 // audited implementation (pq.js), which is byte-for-byte compatible with the browser's own.
 const IS_ONION = /\.onion$/i.test(location.hostname);
-const APP_VER = "Raazdar 7.14.5"; // the one place the version lives (server, update script and error screen read it); bump sw.js cache too
+const APP_VER = "Raazdar 7.14.6"; // the one place the version lives (server, update script and error screen read it); bump sw.js cache too
 const BUILTIN_CRYPTO = !crypto.subtle && IS_ONION && !!(self.PQ && self.PQ.subtle);
 const subtle = crypto.subtle || (BUILTIN_CRYPTO ? self.PQ.subtle : undefined);
 const $ = (s) => document.querySelector(s);
@@ -2516,7 +2516,7 @@ function restoreDialog() {
         err("#re", BUILTIN_CRYPTO ? "Unlocking… a backup made on a computer can take a few minutes on iPhone — keep this screen open" : "Unlocking…");
         const blob = fromB64Blob(atob(raw.slice(7)));
         const v = await openVault(blob, $("#rp").value).catch(() => { throw new Error("Wrong passcode or damaged backup"); });
-        slot = Math.random() < 0.5 ? "a" : "b";
+        slot = (crypto.getRandomValues(new Uint8Array(1))[0] & 1) ? "a" : "b";
         v.state.settings = { ...(v.state.settings || {}), other: "dummy" };
         const local = await localKdf();
         if (kdfId(local) !== kdfId(v.kdf)) { // re-lock it with this device's settings (Argon2id)
@@ -4045,7 +4045,7 @@ $("#ob-create").onclick = async () => {
     else S = await newIdentity($("#ob-name").value.trim().slice(0, 30));
     const cr = consentRec(); if (cr) S.me.consent = { v: cr.v, ts: cr.ts };
     S.settings.other = "dummy";
-    slot = Math.random() < 0.5 ? "a" : "b";
+    slot = (crypto.getRandomValues(new Uint8Array(1))[0] & 1) ? "a" : "b";
     vaultKdf = await localKdf();
     vaultSalt = rand(16); vaultKey = await deriveVaultKey(p1, vaultSalt, vaultKdf.iter, vaultKdf.h, vaultKdf.a2);
     if (BUILTIN_CRYPTO) b.textContent = "Almost done…";
@@ -5126,7 +5126,7 @@ function guestOnboard() {
       if (pre) { S = pre.st; K = pre.keys; S.me.name = name.slice(0, 30); } else S = await newIdentity(name.slice(0, 30));
       const cr = consentRec(); if (cr) S.me.consent = { v: cr.v, ts: cr.ts };
       S.settings.other = "dummy"; S.guest = { host: ID_RE.test(host) ? host : "", at: Date.now() };
-      slot = Math.random() < 0.5 ? "a" : "b"; vaultKdf = await localKdf();
+      slot = (crypto.getRandomValues(new Uint8Array(1))[0] & 1) ? "a" : "b"; vaultKdf = await localKdf();
       vaultSalt = rand(16); vaultKey = await deriveVaultKey(gpass, vaultSalt, vaultKdf.iter, vaultKdf.h, vaultKdf.a2);
       await register(); await flush(); LS.set("gpass", gpass); LS.set("autoerase", "30"); LS.set("fails", "0"); LS.set("seen", String(Date.now()));
       await start();

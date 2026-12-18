@@ -1,13 +1,16 @@
 // Caches the app shell so Raazdar opens instantly and works as an installed app.
-const CACHE = "raazdar-v7.14.5";
+const CACHE = "raazdar-v7.14.6";
 const SHELL = ["/app", "/app.js", "/style.css", "/icon.svg", "/manifest.webmanifest", "/pq.js", "/pq2.js", "/qr.js", "/callshield.js", "/icon-180.png", "/icon-192.png"];
 self.addEventListener("install", (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener("activate", (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k))))); self.clients.claim(); });
 self.addEventListener("fetch", (e) => {
   const u = new URL(e.request.url);
   if (e.request.method !== "GET" || u.pathname.startsWith("/api/") || u.pathname === "/ws" || u.pathname === "/wipe" || u.pathname.startsWith("/admin")) return;
-  // network first, fall back to cache when offline
-  e.respondWith(fetch(e.request).then((r) => { const copy = r.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); return r; }).catch(() => caches.match(e.request).then((r) => r || caches.match("/app"))));
+  // network first, fall back to cache when offline.
+  // Security fix (Dec 2026): only the app's own files are kept. Pages like /paid (which shows a Work code) used to be
+  // saved to disk too, despite "no-store"; never anything with a query string, never a payment page.
+  const keep = u.origin === self.location.origin && !u.search && (SHELL.includes(u.pathname) || /^\/(site\/|fonts\/)?[\w.-]+\.(js|css|svg|png|webp|woff2?|webmanifest)$/.test(u.pathname));
+  e.respondWith(fetch(e.request).then((r) => { if (keep && r.ok) { const copy = r.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); } return r; }).catch(() => caches.match(e.request).then((r) => r || caches.match("/app"))));
 });
 
 // Wake-up notice (iOS requires one for every push). The push says only "call" or "msg", encrypted for this

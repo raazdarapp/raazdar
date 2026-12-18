@@ -28,7 +28,7 @@ jobs:
         run: |
           echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
           yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4, pinned
         with:
           gradle-version: "8.13"
       - name: Load the signing key from secrets (never from the repository)
@@ -82,7 +82,7 @@ jobs:
       - name: Refuse to publish if the certificate is not the official one
         if: steps.sign.outputs.ok == 'true'
         run: test "$CERT" = "7d9f644732769be571c2a06315168a844eca6434ca54777b2863cc51d11360cf"
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2, pinned
         if: steps.sign.outputs.ok == 'true'
         with:
           tag_name: apk-${{ github.run_number }}
@@ -104,7 +104,7 @@ jobs:
         run: if [ -n "$J" ]; then echo "ok=true" >> "$GITHUB_OUTPUT"; fi
       - name: Upload to Google Play (internal testing, draft)
         if: steps.play.outputs.ok == 'true'
-        uses: r0adkll/upload-google-play@v1
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1, pinned (gets the Play key)
         with:
           serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           packageName: app.raazdar

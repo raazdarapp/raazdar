@@ -202,7 +202,7 @@ class WakeService : Service() {
         fun showCall(ctx: Context) {
             channels(ctx)
             val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
-            val decline = PendingIntent.getBroadcast(ctx, 4, Intent(ctx, WakeReceiver::class.java).setAction(ACTION_DECLINE), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            val decline = PendingIntent.getBroadcast(ctx, 4, Intent(ctx, DeclineReceiver::class.java).setAction(ACTION_DECLINE), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             val b = Notification.Builder(ctx, CH_CALL)
                 .setSmallIcon(R.drawable.ic_stat_rz)
                 .setContentTitle("Incoming Raazdar call")
@@ -242,7 +242,14 @@ class WakeReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         when (intent.action) {
             Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> WakeService.start(ctx)
-            WakeService.ACTION_DECLINE -> WakeService.clear(ctx)
         }
+    }
+}
+
+/** "Decline" on the incoming-call notice. Not exported (security fix, Dec 2026): the boot receiver above must be
+ *  exported, so any app could send it "decline" and silently reject Raazdar calls. Only our own notice reaches this one. */
+class DeclineReceiver : BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) {
+        if (intent.action == WakeService.ACTION_DECLINE) WakeService.clear(ctx)
     }
 }

@@ -143,8 +143,18 @@ class MainActivity : Activity() {
                 // the chat text first, then media, until 40 MB
                 val sorted = uris.sortedBy { if ((nameOf(it) ?: "").endsWith(".txt", true)) 0 else 1 }
                 for (u in sorted.take(400)) {
+                    // Security fix (Dec 2026): another app could "share" a file:// path or a content:// address that
+                    // points into Raazdar's own private storage (vault, keys), and we'd read it with our permissions.
+                    // Only content:// from other apps, and never more than the 40 MB budget (a huge file used to crash us).
+                    if (u.scheme != "content") continue
+                    val auth = u.authority ?: continue
+                    if (auth == packageName || auth.startsWith("$packageName.")) continue
                     val name = nameOf(u) ?: "file"
-                    val bytes = contentResolver.openInputStream(u)?.use { it.readBytes() } ?: continue
+                    val bytes = contentResolver.openInputStream(u)?.use { ins ->
+                        val out = java.io.ByteArrayOutputStream(); val buf = ByteArray(64 * 1024); var n = 0L; var tooBig = false
+                        while (true) { val r = ins.read(buf); if (r < 0) break; n += r; if (n > 40L * 1024 * 1024) { tooBig = true; break }; out.write(buf, 0, r) }
+                        if (tooBig) null else out.toByteArray()
+                    } ?: continue
                     if (total + bytes.size > 40L * 1024 * 1024 && files.length() > 0) continue
                     total += bytes.size
                     files.put(org.json.JSONObject().put("name", name).put("b64", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)))

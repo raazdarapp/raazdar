@@ -304,7 +304,7 @@ let plans = null, licKey = null;
 function savePlans() {
   const out = { v: 1, mac: plans.mac, jwk: plans.jwk, vk: plans.vk, counter: plans.counter, spent: [...(plans.spentSet || plans.spent || [])], revoked: [...(plans.revokedSet || plans.revoked || [])], banned: plans.banned || [], issued: plans.issued, redeemed: plans.redeemed, notice: plans.notice || "",
     // fix: online orders (7 days) and paid counts were kept in memory only and lost on every restart
-    orders: plans.orders || {}, paid: plans.paid || {}, ledger: plans.ledger || [], daily: plans.daily || {}, invoiceSeq: plans.invoiceSeq || {}, reports: plans.reports || {}, legal: plans.legal || [], legalSeq: plans.legalSeq || {}, priv: plans.priv || null, invites: plans.invites || {}, legacy: plans.legacy || {}, legacyOut: plans.legacyOut || {}, setups: plans.setups || {} };
+    orders: plans.orders || {}, doneRefs: plans.doneRefs || {}, paid: plans.paid || {}, ledger: plans.ledger || [], daily: plans.daily || {}, invoiceSeq: plans.invoiceSeq || {}, reports: plans.reports || {}, legal: plans.legal || [], legalSeq: plans.legalSeq || {}, priv: plans.priv || null, invites: plans.invites || {}, legacy: plans.legacy || {}, legacyOut: plans.legacyOut || {}, setups: plans.setups || {} };
   try { fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 }); fs.writeFileSync(STATE_FILE + ".tmp", JSON.stringify(out), { mode: 0o600 }); fs.renameSync(STATE_FILE + ".tmp", STATE_FILE); } catch {}
 }
 async function loadPlans() {
@@ -420,7 +420,7 @@ async function dlReleases() {
 async function dlRedirect(res, kind) {
   const go = (to) => { res.writeHead(302, { Location: to, "Cache-Control": "no-store" }); res.end(); };
   if (kind === "android") return go(`https://github.com/${GH_REPO}/releases/latest/download/Raazdar.apk`);
-  const want = DL_KINDS[kind]; if (!want) { res.writeHead(404); return res.end(); }
+  const want = Object.hasOwn(DL_KINDS, kind) ? DL_KINDS[kind] : null; if (!want) { res.writeHead(404); return res.end(); }
   try {
     const rels = (await dlReleases()).filter((x) => x.tag.startsWith("desktop-")).sort((a, b) => b.at - a.at);
     for (const rl of rels) { const a = rl.assets.find((x) => want(x.name)); if (a && a.url.startsWith(`https://github.com/${GH_REPO}/releases/download/`)) return go(a.url); }
@@ -584,7 +584,8 @@ function payPage(res, title, bodyHtml, code = 200) {
   res.writeHead(code, { "Content-Type": "text/html; charset=utf-8" });
   res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><link rel="icon" href="/icon.svg"><title>${title} | Raazdar</title><link rel="stylesheet" href="/admin/style.css"><link rel="stylesheet" href="/pay.css"></head><body><main><header><b>Raazdar</b> <span>${title}</span></header><section class="card">${bodyHtml}</section></main></body></html>`);
 }
-setInterval(() => { const now = Date.now(); for (const [k, v] of payRefs) if (now - v.t > 86400e3) payRefs.delete(k); if (plans && plans.orders) { for (const [k, v] of Object.entries(plans.orders)) if (now - v.t > 7 * 864e5) delete plans.orders[k]; } }, 3600e3);
+setInterval(() => { const now = Date.now(); for (const [k, v] of payRefs) if (now - v.t > 86400e3) payRefs.delete(k); if (plans && plans.orders) { for (const [k, v] of Object.entries(plans.orders)) if (now - v.t > 7 * 864e5) { (plans.doneRefs = plans.doneRefs || {})[refKey(k)] = Math.floor(v.t / 864e5); delete plans.orders[k]; } } if (plans && plans.doneRefs) for (const [k, d] of Object.entries(plans.doneRefs)) if (now - d * 864e5 > 1100 * 864e5) delete plans.doneRefs[k]; }, 3600e3);
+const refKey = (ref) => createHash("sha256").update("rzref|" + ref).digest("hex").slice(0, 20); // payments whose code was already made (kept ~3 years; no amounts, no IDs)
 // ---------- HTTP ----------
 const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".webmanifest": "application/manifest+json", ".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp", ".json": "application/json", ".txt": "text/plain; charset=utf-8", ".xml": "application/xml; charset=utf-8" };
 function headers(res, host) {
@@ -620,9 +621,13 @@ function sendFile(res, file, code = 200) {
 function sendJson(res, code, obj) { res.writeHead(code, { "Content-Type": "application/json" }); res.end(JSON.stringify(obj)); }
 function readBody(req, limit = 8192) {
   return new Promise((resolve, reject) => {
-    let size = 0; const chunks = [];
-    req.on("data", (c) => { size += c.length; if (size > limit) { const e = new Error("big"); e.code = 413; reject(e); req.pause(); } else chunks.push(c); });
-    req.on("end", () => { try { resolve(JSON.parse(Buffer.concat(chunks).toString() || "{}")); } catch (e) { reject(e); } });
+    let size = 0, done = false, chunks = [];
+    const fail = (code, msg) => { if (done) return; done = true; chunks = null; const e = new Error(msg); e.code = code; reject(e); };
+    req.on("data", (c) => { if (done) return; size += c.length; if (size > limit) { fail(413, "big"); req.pause(); } else chunks.push(c); });
+    req.on("end", () => { if (done) return; done = true; let v; try { v = JSON.parse(Buffer.concat(chunks).toString() || "{}"); } catch (e) { e.code = 400; return reject(e); } chunks = null; resolve(v && typeof v === "object" && !Array.isArray(v) ? v : {}); });
+    // security fix (Dec 2026): a sender who hangs up halfway used to leave the half-received body (up to 1.2 MB) in memory for good
+    req.on("close", () => fail(400, "closed"));
+    req.on("error", () => fail(400, "closed"));
   });
 }
 
@@ -791,7 +796,7 @@ const server = http.createServer(async (req, res) => {
       if (n > (proxied ? 60 : 6)) return sendJson(res, 429, { error: "Too many reports from here. Please try again in an hour, or email us." });
       let b; try { b = await readBody(req, 16384); } catch { return sendJson(res, 400, { error: "Too long" }); }
       if (b.website) return sendJson(res, 200, { ticket: "RZ-000000" }); // honeypot field: bots fill it, people never see it
-      const cat = REPORT_CATS[b.cat] ? b.cat : "other", text = String(b.text || "").replace(/\r/g, "").trim().slice(0, 6000);
+      const cat = typeof b.cat === "string" && Object.hasOwn(REPORT_CATS, b.cat) ? b.cat : "other", text = String(b.text || "").replace(/\r/g, "").trim().slice(0, 6000);
       const about = String(b.about || "").toUpperCase().trim(), contact = String(b.contact || "").trim().slice(0, 120);
       if (text.length < 10) return sendJson(res, 400, { error: "Please tell us a little more about what happened" });
       if (about && !validId(about)) return sendJson(res, 400, { error: "That doesn't look like a Raazdar ID (XXXX-XXXX-XXXX-XXXX)" });
@@ -856,10 +861,14 @@ const server = http.createServer(async (req, res) => {
       const given = Buffer.from(String(req.headers["x-admin-key"] || "")), want = Buffer.from(key);
       const keyOk = !!key && given.length === want.length && crypto.timingSafeEqual(given, want), tsec = totpSecret();
       let authed = !!(sess && sess.exp > now);
+      if (authed && now - (sess.born || now) > 12 * 3600e3) { adminSessions.delete(tok); authed = false; } // signed in at most 12 hours in a row
       if (authed) sess.exp = now + ADMIN_IDLE; // sliding 30-minute idle timeout
       else if (keyOk && op0 === "login") { // key (+ 6-digit code when two-step login is on) -> session
-        if (tsec && !totpOk(tsec, req.headers["x-admin-otp"])) { secLog("owner panel: right key but wrong 6-digit code from " + String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "?").split(",")[0].trim()); return sendJson(res, 401, { error: tsec && !req.headers["x-admin-otp"] ? "otp" : "Wrong 6-digit code" }); }
-        const t = randomId().replace(/[+/=]/g, ""); adminSessions.set(t, { exp: now + ADMIN_IDLE }); secLog("owner panel: signed in" + (tsec ? " (two-step)" : "")); alert("Owner panel sign-in", "Someone signed in to the owner panel" + (tsec ? " with the key and the 6-digit code" : " with the admin key") + ". If this wasn't you, change the admin key now.", { tag: "key" });
+        if (tsec && !totpOk(tsec, req.headers["x-admin-otp"])) { // wrong codes count toward the lock too, or a stolen key could guess all 1,000,000 codes (security fix, Dec 2026)
+          if (now - adminLock.t > 15 * 60e3) { adminLock.t = now; adminLock.n = 0; }
+          if (++adminLock.n >= 8) { adminLock.until = now + 15 * 60e3; alert("Owner panel locked", "Wrong 6-digit codes with the right admin key. The panel is locked for 15 minutes. If this wasn't you, change the admin key now.", { prio: 5, tag: "warning", key: "lock", every: 15 * 60e3 }); }
+          secLog("owner panel: right key but wrong 6-digit code from " + String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "?").split(",")[0].trim()); return sendJson(res, 401, { error: tsec && !req.headers["x-admin-otp"] ? "otp" : "Wrong 6-digit code" }); }
+        const t = randomId().replace(/[+/=]/g, ""); adminSessions.set(t, { exp: now + ADMIN_IDLE, born: now }); secLog("owner panel: signed in" + (tsec ? " (two-step)" : "")); alert("Owner panel sign-in", "Someone signed in to the owner panel" + (tsec ? " with the key and the 6-digit code" : " with the admin key") + ". If this wasn't you, change the admin key now.", { tag: "key" });
         return sendJson(res, 200, { session: t, twoStep: !!tsec, idleMin: ADMIN_IDLE / 60e3 });
       } else if (keyOk && !tsec) authed = true; // scripts may still use the key directly while two-step login is off
       if (!authed) {
@@ -1117,18 +1126,28 @@ const server = http.createServer(async (req, res) => {
       if (!want || !sig || want.length !== sig.length || !crypto.timingSafeEqual(Buffer.from(want), Buffer.from(sig)) || st !== "paid")
         return payPage(res, "Payment", `<p>We couldn't confirm this payment. If money left your account, write to us with the payment ID <code>${esc(pid.slice(0, 40))}</code> and we'll send your code.</p>`, 400);
       plans.orders = plans.orders || {};
-      let o = plans.orders[ref];
+      let o = Object.hasOwn(plans.orders, ref) ? plans.orders[ref] : null;
+      plans.doneRefs = plans.doneRefs || {};
+      // Security fix (Dec 2026): the signed return link never expires but orders are deleted after 7 days, so opening the
+      // same link again used to make a brand-new code. A payment makes exactly one code, ever.
+      const used = () => payPage(res, "Payment", `<p>The code for this payment was already made when you first came back from the payment page. If you lost it, write to us with the payment ID <code>${esc(pid.slice(0, 40))}</code>.</p>`, 410);
+      if (!o && Object.hasOwn(plans.doneRefs, refKey(ref))) return used();
       if (!o) {
         let info = payRefs.get(ref);
         if (!info) { try { const l = await rzp("GET", "/payment_links/" + encodeURIComponent(lid)); info = { plan: l.notes.plan, seats: +l.notes.seats || 1 }; } catch {} }
-        if (!info || !PRICE[info.plan]) return payPage(res, "Payment", `<p>Payment received, but we couldn't match it. Write to us with payment ID <code>${esc(pid.slice(0, 40))}</code>.</p>`, 500);
-        const [tier, m] = info.plan.split("-");
-        // Plus: a blind code made in the buyer's browser (we never see it). Work: an invoiced office code.
-        o = plans.orders[ref] = tier === "plus" ? { blind: true, issued: false, plan: info.plan, seats: 1, t: Date.now() }
-          : { code: makeVoucher(tier, +m, info.seats), plan: info.plan, seats: info.seats, t: Date.now() };
-        o.pid = pid; o.amt = PRICE[info.plan] * (tier === "work" ? info.seats : 1); // for refunds within 7 days; deleted with the order
-        ledger({ k: "online", plan: info.plan, amt: o.amt, n: 1, seats: o.seats });
-        plans.issued[`${tier}-${m}m`] = (plans.issued[`${tier}-${m}m`] || 0) + 1; bump(plans.paid = plans.paid || {}, info.plan); savePlans();
+        if (Object.hasOwn(plans.orders, ref)) o = plans.orders[ref]; // the same return link opened in two tabs at once: show the one code
+        else if (Object.hasOwn(plans.doneRefs, refKey(ref))) return used();
+        if (!o) {
+          if (!info || !PRICE[info.plan]) return payPage(res, "Payment", `<p>Payment received, but we couldn't match it. Write to us with payment ID <code>${esc(pid.slice(0, 40))}</code>.</p>`, 500);
+          const [tier, m] = info.plan.split("-");
+          // Plus: a blind code made in the buyer's browser (we never see it). Work: an invoiced office code.
+          o = plans.orders[ref] = tier === "plus" ? { blind: true, issued: false, plan: info.plan, seats: 1, t: Date.now() }
+            : { code: makeVoucher(tier, +m, info.seats), plan: info.plan, seats: info.seats, t: Date.now() };
+          plans.doneRefs[refKey(ref)] = Math.floor(Date.now() / 864e5);
+          o.pid = pid; o.amt = PRICE[info.plan] * (tier === "work" ? info.seats : 1); // for refunds within 7 days; deleted with the order
+          ledger({ k: "online", plan: info.plan, amt: o.amt, n: 1, seats: o.seats });
+          plans.issued[`${tier}-${m}m`] = (plans.issued[`${tier}-${m}m`] || 0) + 1; bump(plans.paid = plans.paid || {}, info.plan); savePlans();
+        }
       }
       const work = o.plan.startsWith("work");
       if (o.blind) return payPage(res, "Thank you", `<h1>Payment received ✓</h1>

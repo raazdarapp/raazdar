@@ -72,7 +72,7 @@ jobs:
           echo "portable=$PWD/$(ls *portable*.exe | head -1)" >> "$GITHUB_OUTPUT"
       - name: Sign the Windows installer (eSigner)
         if: steps.essign.outputs.ok == 'true'
-        uses: sslcom/esigner-codesign@develop
+        uses: sslcom/esigner-codesign@b7f8ff36fc0de8690fbbab8e5b4421d29802f747 # develop, pinned Dec 2026 (gets signing secrets)
         with:
           command: sign
           username: ${{ secrets.ES_USERNAME }}
@@ -84,7 +84,7 @@ jobs:
           environment_name: PROD
       - name: Sign the portable Windows app (eSigner)
         if: steps.essign.outputs.ok == 'true'
-        uses: sslcom/esigner-codesign@develop
+        uses: sslcom/esigner-codesign@b7f8ff36fc0de8690fbbab8e5b4421d29802f747 # develop, pinned Dec 2026 (gets signing secrets)
         with:
           command: sign
           username: ${{ secrets.ES_USERNAME }}
@@ -112,7 +112,7 @@ jobs:
 
           Check your download against the SHA256SUMS file for your system.
           NOTES
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2, pinned
         with:
           tag_name: desktop-${{ github.run_number }}
           name: Raazdar Desktop ${{ github.run_number }}
