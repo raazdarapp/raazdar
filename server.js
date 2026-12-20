@@ -515,8 +515,9 @@ const isPrivate = () => !!(plans && plans.priv && plans.priv.on);
 const PRIV_MARK = path.join(STATE_DIR, "private.on"); // read by deploy scripts (e.g. no search-engine pings)
 function privMark() { try { if (isPrivate()) fs.writeFileSync(PRIV_MARK, "1"); else fs.rmSync(PRIV_MARK, { force: true }); } catch {} }
 const invHash = (code) => createHash("sha256").update("rz-invite:" + String(code || "").trim().toUpperCase()).digest("hex");
-function inviteFor(code) { const h = invHash(code), v = plans && plans.invites && plans.invites[h]; return v && !v.used && !v.revoked && v.exp > Date.now() ? [h, v] : null; }
-const inviteTries = new Map(); setInterval(() => inviteTries.clear(), 3600e3).unref();
+function inviteFor(code) { const h = invHash(code), v = plans && plans.invites && Object.hasOwn(plans.invites, h) ? plans.invites[h] : null; return v && !v.used && !v.revoked && !invPending.has(h) && v.exp > Date.now() ? [h, v] : null; }
+const inviteTries = new Map(); setInterval(() => inviteTries.clear(), 3600e3).unref(); // WRONG codes per hour (RAM only, never logged)
+const invPending = new Set(); // invites being used right now: the same code sent by several sign-ups at once lets only one in (security fix, Dec 2026)
 // Membership survives reboots and a move to a standby server: the server keeps scrambled fingerprints of member
 // and staff IDs (on disk, in plans.json) so their apps can register again by themselves. Never names, never invites.
 const memHash = (id) => createHash("sha256").update("rz-member:" + (plans && plans.mac || "") + ":" + id).digest("base64url").slice(0, 22);
@@ -739,9 +740,13 @@ const server = http.createServer(async (req, res) => {
       if (!u && (Object.keys(db.users).length >= MAX_USERS || memTight())) return sendJson(res, 503, { error: "server full" });
       let inv = null;
       if (!u && isPrivate() && !isMember(id)) {
-        const ip = String(req.socket.remoteAddress || ""), n = (inviteTries.get(ip) || 0) + 1; inviteTries.set(ip, n);
-        if (n > 30) return sendJson(res, 429, { error: "Too many tries. Wait an hour." });
+        // Only WRONG codes count, and behind the proxy everyone shares one address: a few wrong guesses by one person
+        // used to lock every real invitee out for an hour (security fix, Dec 2026). Codes are 80-bit, so guessing is hopeless anyway.
+        const ra = String(req.socket.remoteAddress || ""), proxied = /^(127\.|::1$|::ffff:127\.)/.test(ra), key = proxied ? "proxy" : ra;
+        if ((inviteTries.get(key) || 0) >= (proxied ? +process.env.INVITE_TRIES_PROXY || 300 : 30)) return sendJson(res, 429, { error: "Too many tries. Wait an hour." });
         inv = inviteFor(invite);
+        if (!inv) inviteTries.set(key, (inviteTries.get(key) || 0) + 1);
+        else { const h = inv[0]; invPending.add(h); res.on("close", () => invPending.delete(h)); } // held until this sign-up finishes
         if (!inv) return sendJson(res, 403, { error: "invite", message: invite ? "That invite code isn't valid, was already used or has expired. Ask for a new one." : "This is a private Raazdar server. You need an invite code to join." });
       }
       // DPDP Act s.6(10): keep a record of which privacy-notice version this anonymous ID consented to, and when

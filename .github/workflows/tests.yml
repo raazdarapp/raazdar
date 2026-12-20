@@ -58,6 +58,13 @@ jobs:
         run: |
           LIC_DIR=$(mktemp -d) PORT=4004 RZP_MOCK=./security/rzp-mock.js python security/feature_security_dec5.py | tee p.txt
           if grep -q "^FAIL" p.txt; then echo "::error::Payment/2FA regression"; exit 1; fi
+      - name: One invite lets one person in, even at the same moment
+        run: |
+          export LIC_DIR=$(mktemp -d)
+          PORT=4005 node server.js > /tmp/i.log 2>&1 &
+          sleep 3
+          PORT=4005 python security/feature_security_dec6.py | tee i.txt
+          if grep -q "^FAIL" i.txt; then echo "::error::Invite race regression"; exit 1; fi
       - name: Fuzz the server (hostile and random messages)
         run: |
           python security/fuzz_server.py 3999 4000 | tee fuzz.txt

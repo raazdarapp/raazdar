@@ -18,7 +18,7 @@
 // although Tor already encrypts and authenticates .onion connections. There we use our bundled,
 // audited implementation (pq.js), which is byte-for-byte compatible with the browser's own.
 const IS_ONION = /\.onion$/i.test(location.hostname);
-const APP_VER = "Raazdar 7.14.6"; // the one place the version lives (server, update script and error screen read it); bump sw.js cache too
+const APP_VER = "Raazdar 7.14.7"; // the one place the version lives (server, update script and error screen read it); bump sw.js cache too
 const BUILTIN_CRYPTO = !crypto.subtle && IS_ONION && !!(self.PQ && self.PQ.subtle);
 const subtle = crypto.subtle || (BUILTIN_CRYPTO ? self.PQ.subtle : undefined);
 const $ = (s) => document.querySelector(s);
@@ -604,7 +604,7 @@ async function onOwnDevice(fd, body) {
       const keys = body.keys && typeof body.keys.sign === "string" ? body.keys : null;
       const k2 = await fetchVerifiedKeys(to).catch(() => null); if (!k2 || (keys && (k2.sign !== keys.sign || k2.ecdh !== keys.ecdh))) return;
       if (S.hidden && S.hidden[to]) delete S.hidden[to];
-      c = S.contacts[to] = { id: to, ...k2, name: String(body.cname || "").slice(0, 30), timer: 0, unread: 0, added: Date.now() };
+      c = S.contacts[to] = { id: to, ...k2, name: cleanName(body.cname, 30), timer: 0, unread: 0, added: Date.now() };
     }
     if (!c) return;
     const mid = safeMid(m.mid); const list = msgs(to); if (list.some((x) => x.mid === mid)) return;
@@ -618,7 +618,7 @@ async function onOwnDevice(fd, body) {
     if (!isGroup(body.gid) || body.admin !== S.me.id || !Array.isArray(body.members)) return;
     S.groups = S.groups || {}; const g = S.groups[body.gid];
     if (g && (+body.v || 0) <= (g.v || 0)) return;
-    const members = body.members.filter((x) => ID_RE.test(x)).slice(0, 256), name = String(body.name || "Group").slice(0, 40);
+    const members = body.members.filter((x) => ID_RE.test(x)).slice(0, 256), name = cleanName(body.name, 40) || "Group";
     if (!g) { S.groups[body.gid] = { gid: body.gid, name, members, admin: S.me.id, timer: +body.timer || 0, v: +body.v || 0, unread: 0, added: Date.now(), ann: !!body.ann, ...(Array.isArray(body.admins) ? { admins: body.admins.filter((x) => ID_RE.test(x)).slice(0, 20) } : {}) }; sysMsg(body.gid, `You created "${name}"`); }
     else Object.assign(g, { name, members, timer: +body.timer || 0, v: +body.v || 0 });
     for (const id of members) if (id !== S.me.id) ensurePeer(id).catch(() => {});
@@ -773,6 +773,10 @@ const msgs = (id) => (S.msgs[id] = S.msgs[id] || []);
 const isGroup = (id) => typeof id === "string" && GID_RE.test(id);
 const conv = (id) => (isGroup(id) ? (S.groups || {})[id] : S.contacts[id]);
 const peer = (id) => S.contacts[id] || (S.hidden || {})[id];
+// Names and file names from other people lose invisible and direction-changing characters (security fix, Dec 2026):
+// U+202E etc. make "invoice\u202Efdp.apk" display as "invoicekpa.pdf", and a name can be made to read as someone else's.
+const HIDDEN_CH = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\u3164\ufeff\uffa0]/g;
+const cleanName = (v, n) => String(v || "").replace(HIDDEN_CH, "").replace(/\s+/g, " ").trim().slice(0, n);
 const displayName = (c) => (c.gid ? c.name || "Group" : c.customName || c.name || dirName(c.id) || "Anonymous " + c.id.slice(0, 4));
 const memberName = (id) => (id === S.me.id ? "You" : peer(id) ? displayName(peer(id)) : dirName(id) || "Anonymous " + id.slice(0, 4));
 const dirName = (id) => { const e = FAM && FAM.dirOk && FAM.dir.entries.find((x) => x.id === id); return e ? e.name : ""; };
@@ -886,7 +890,7 @@ async function onEnvelope(m, viaMesh) {
   const { from, keys, body } = res;
   const k = body.k;
   if (res.own) return onOwnDevice(res.fd, body);
-  const nm = typeof body.name_ === "string" ? body.name_ : typeof body.name === "string" ? body.name : "";
+  const nm = cleanName(typeof body.name_ === "string" ? body.name_ : typeof body.name === "string" ? body.name : "", 30);
   // group traffic doesn't create a 1-to-1 chat; it only remembers the member's keys
   if ((S.blocked || {})[from] && k !== "burn") return; // blocked: silently discard
   const groupish = ["gstate", "gleave"].includes(k) || (body.gid && isGroup(body.gid));
@@ -900,7 +904,7 @@ async function onEnvelope(m, viaMesh) {
     else c = S.contacts[from] = { id: from, ...keys, name: "", request: true, timer: 0, unread: 0, added: Date.now() };
   }
   if (nm && !(groupish && k === "gstate")) c.name = nm.slice(0, 30);
-  if (k === "gstate" && body.name_) c.name = String(body.name_).slice(0, 30);
+  if (k === "gstate" && body.name_) c.name = cleanName(body.name_, 30);
   if (body.gst && !c.guest) c.guest = true; // they joined from a guest link
   if (k === "heal") { if (body.devs) await refreshKeys(c, true).catch(() => {}); persist(); return; } // devs: their linked devices changed
   if (k === "call") { if (!(body.gid && isGroup(body.gid))) onCallSignal(c, body); persist(); return; }
@@ -924,7 +928,7 @@ async function onEnvelope(m, viaMesh) {
     if (g && (+body.v || 0) <= (g.v || 0)) return; // stale
     const members = body.members.filter((x) => ID_RE.test(x)).slice(0, 256);
     if (!members.includes(S.me.id)) { if (g) { sysMsg(g.gid, "You were removed from this group"); g.members = []; g.removed = true; } persist(); renderList(); if (current === body.gid) renderMessages(); return; }
-    const name = String(body.name || "Group").slice(0, 40), timer = TIMERS.some((t) => t[0] === +body.timer) ? +body.timer : 0;
+    const name = cleanName(body.name, 40) || "Group", timer = TIMERS.some((t) => t[0] === +body.timer) ? +body.timer : 0;
     if (!g) {
       S.groups[body.gid] = { gid: body.gid, name, members, admin: from, timer, v: +body.v, unread: 1, request: !S.contacts[from] && !(S.org && S.org.admin === from) && !(S.joining && S.joining[body.gid] && S.joining[body.gid].a === from), added: Date.now(), ann: !!body.ann, admins: Array.isArray(body.admins) ? body.admins.filter((x) => ID_RE.test(x)).slice(0, 20) : undefined, ...(typeof body.org === "string" ? { org: body.org.slice(0, 20) } : {}) };
       sysMsg(body.gid, `${displayName(c)} added you to "${name}"`);
@@ -997,14 +1001,14 @@ async function onEnvelope(m, viaMesh) {
     msg = { mid, from, me: false, kind: "poll", q: body.q.slice(0, 200), opts: body.opts.map((o) => String(o).slice(0, 100)), multi: !!body.multi, votes: {}, ts, exp, ...re };
   else if (k === "pay" && Number.isFinite(+body.amt) && +body.amt > 0 && typeof body.payee === "string" && Array.isArray(body.approvers))
     msg = { mid, from, me: false, kind: "pay", amt: Math.round(+body.amt * 100) / 100, cur: /^[A-Z]{3}$/.test(body.cur) ? body.cur : "INR", payee: body.payee.replace(/[<>]/g, "").slice(0, 80), acct: String(body.acct || "").replace(/[<>]/g, "").slice(0, 60), why: String(body.why || "").replace(/[<>]/g, "").slice(0, 300), approvers: body.approvers.filter((x) => ID_RE.test(x) && x !== from).slice(0, 10), need: Math.max(1, Math.min(10, Math.floor(+body.need || 1))), by: from, dec: {}, ts, exp: 0, ...re };
-  else if (k === "contact" && ID_RE.test(String(body.cid || ""))) msg = { mid, from, me: false, kind: "contact", cid: body.cid, cname: String(body.cname || "").replace(/[<>]/g, "").slice(0, 40), ts, exp, ...re };
+  else if (k === "contact" && ID_RE.test(String(body.cid || ""))) msg = { mid, from, me: false, kind: "contact", cid: body.cid, cname: cleanName(body.cname, 40).replace(/[<>]/g, ""), ts, exp, ...re };
   else if (k === "img" && typeof body.data === "string" && body.data.length < 700000) msg = stranger
     // zero-click protection: a stranger's photo isn't even opened by this phone until you choose to look at it
     ? { mid, from, me: false, kind: "img", pend: body.data, once: !!body.once, w: +body.w || 0, h: +body.h || 0, ts, exp, ...re }
     : { mid, from, me: false, kind: "img", data: cleanImg, once: !!body.once, w: +body.w || 0, h: +body.h || 0, ts, exp, ...re };
   else if (k === "file" && body.blob && typeof body.blob === "object" && /^[A-Za-z0-9]{16,40}$/.test(body.blob.id) && unb64(String(body.blob.k || "")).length === 32 && unb64(String(body.blob.iv || "")).length === 12 && /^[0-9a-f]{64}$/.test(body.blob.h))
-    msg = { mid, from, me: false, kind: "file", blob: { id: body.blob.id, k: body.blob.k, iv: body.blob.iv, h: body.blob.h }, name: String(body.fname || "file").replace(/[\\/\u0000-\u001f]/g, "_").slice(0, 80), mime: String(body.mime || "").slice(0, 80), size: Math.min(+body.size || 0, BIG_MAX), ts, exp, ...re };
-  else if (k === "file" && typeof body.data === "string" && body.data.length < 2.9e6) { msg = { mid, from, me: false, kind: "file", data: body.data, name: String(body.fname || "file").replace(/[\\/\u0000-\u001f]/g, "_").slice(0, 80), mime: String(body.mime || "").slice(0, 80), size: +body.size || 0, ts, exp, ...re }; msg.verdict = fileVerdict(unb64(body.data), msg.name); }
+    msg = { mid, from, me: false, kind: "file", blob: { id: body.blob.id, k: body.blob.k, iv: body.blob.iv, h: body.blob.h }, name: cleanName(String(body.fname || "").replace(/[\\/]/g, "_"), 80) || "file", mime: String(body.mime || "").slice(0, 80), size: Math.min(+body.size || 0, BIG_MAX), ts, exp, ...re };
+  else if (k === "file" && typeof body.data === "string" && body.data.length < 2.9e6) { msg = { mid, from, me: false, kind: "file", data: body.data, name: cleanName(String(body.fname || "").replace(/[\\/]/g, "_"), 80) || "file", mime: String(body.mime || "").slice(0, 80), size: +body.size || 0, ts, exp, ...re }; msg.verdict = fileVerdict(unb64(body.data), msg.name); }
   else if (k === "voice" && typeof body.data === "string" && body.data.length < 1.6e6) msg = { mid, from, me: false, kind: "voice", data: body.data, mime: /^audio\/[a-z0-9.+-]{1,30}(;[ a-z0-9=.,"-]{0,60})?$/i.test(String(body.mime || "")) ? String(body.mime) : "audio/mp4", dur: Math.min(600, +body.dur || 0), ts, exp, ...re };
   else return;
   if (msg && msg.kind === "file" && msg.blob && !msg.verdict) { const v = fileVerdict(null, msg.name); if (v.level !== "ok") msg.verdict = v; } // name check now, full check after download
@@ -4759,7 +4763,7 @@ async function onOrgMsg(from, c, body) { // incoming {k:"org"} messages
   if (op === "invite" && body.org && body.pass && body.cert && body.cert.id === S.me.id && typeof body.csig === "string") {
     if (o && o.role === "admin") return; // admins can't join another organisation
     S.orgInvites = S.orgInvites || {};
-    S.orgInvites[from] = { org: { id: String(body.org.id).slice(0, 20), name: String(body.org.name || "Organisation").slice(0, 40), owner: ID_RE.test(body.org.owner) ? body.org.owner : from }, admins: Array.isArray(body.admins) ? body.admins.filter((x) => ID_RE.test(x)).slice(0, 20) : [], policy: okOrgPolicy(body.policy), dir: okDir(body.dir), pass: body.pass, cert: body.cert, csig: body.csig, at: Date.now() };
+    S.orgInvites[from] = { org: { id: String(body.org.id).slice(0, 20), name: cleanName(body.org.name, 40) || "Organisation", owner: ID_RE.test(body.org.owner) ? body.org.owner : from }, admins: Array.isArray(body.admins) ? body.admins.filter((x) => ID_RE.test(x)).slice(0, 20) : [], policy: okOrgPolicy(body.policy), dir: okDir(body.dir), pass: body.pass, cert: body.cert, csig: body.csig, at: Date.now() };
     const pend = S.orgPending;
     if (pend && pend.a === from && typeof body.auto === "string" && body.auto === pend.t) { c.request = false; persist(); await orgJoin(from, !!pend.wipe); return; } // we asked with a team link: join now
     sysMsg(from, `🏢 ${displayName(c)} invited you to join “${S.orgInvites[from].org.name}” on Raazdar Work. Open the ⋮ menu to answer.`);
@@ -4772,7 +4776,7 @@ async function onOrgMsg(from, c, body) { // incoming {k:"org"} messages
     persist(); renderList(); return;
   }
   if (o && o.admin !== S.me.id && isOrgAdmin(from)) {
-    if (op === "dir" && o.role === "member") { o.name = String((body.org && body.org.name) || o.name).slice(0, 40); o.policy = okOrgPolicy(body.policy); o.dir = okDir(body.dir); o.admins = Array.isArray(body.admins) ? body.admins.filter((x) => ID_RE.test(x)).slice(0, 20) : o.admins; o.ann = typeof body.ann === "string" && GID_RE.test(body.ann) ? body.ann : null; persist(); renderList(); if (current) renderMessages(); return; }
+    if (op === "dir" && o.role === "member") { o.name = cleanName((body.org && body.org.name) || o.name, 40); o.policy = okOrgPolicy(body.policy); o.dir = okDir(body.dir); o.admins = Array.isArray(body.admins) ? body.admins.filter((x) => ID_RE.test(x)).slice(0, 20) : o.admins; o.ann = typeof body.ann === "string" && GID_RE.test(body.ann) ? body.ann : null; persist(); renderList(); if (current) renderMessages(); return; }
     if (op === "admin" && from === o.admin && body.key && body.pass) { // the owner made me an admin
       Object.assign(o, { role: "admin", key: body.key, pub: body.pub, pass: body.pass, members: body.members || {}, admins: body.admins || [], policy: okOrgPolicy(body.policy), dir: okDir(body.dir), ann: body.ann || null, name: String(body.oname || o.name).slice(0, 40), log: mergeLog([], body.log), logFrom: +body.logFrom || Date.now() });
       sysMsg(from, `🏢 You're now an admin of ${o.name}`); persist(); renderList(); toast("You're now an admin of " + o.name); return;
@@ -4932,7 +4936,7 @@ async function onJoinRequest(from, c, body) { // admin's app: someone tapped our
   if (o.members[from]) return; // already invited or in
   if (l.used + Object.values(o.joinReqs || {}).filter((x) => x.t === body.t).length >= l.max) return no("This join link has been used by as many people as it allows. Ask for a new one");
   if (seatsUsed() >= seatsTotal()) return no("The organisation has no free seats. Ask the admin");
-  const r = { t: body.t, name: String(body.name || "").replace(/[\r\n]/g, " ").slice(0, 30), wipe: !!body.wipe, at: now };
+  const r = { t: body.t, name: cleanName(body.name, 30), wipe: !!body.wipe, at: now };
   if (l.approve) { o.joinReqs = o.joinReqs || {}; o.joinReqs[from] = r; c.request = false; sysMsg(from, `🏢 ${r.name || "Someone"} asked to join ${o.name} with your link`); persist(); renderList(); notify(`${r.name || "Someone"} asked to join ${o.name}`); return; }
   await teamApprove(from, r);
 }
