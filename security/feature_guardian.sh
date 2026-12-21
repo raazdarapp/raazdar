@@ -91,7 +91,7 @@ ok "Reports low memory and alerts" "j 'd[\"problems\"]' | grep -q 'memory' && gr
 
 echo "== 7. HTTPS certificate"
 reset; echo 15 > "$W/cert-days"; run
-ok "15 days left: asks Caddy to renew, no alarm yet" "grep -q 'reload caddy' $W/systemctl.log && ! grep -q 'certificate ending' $W/alerts.log"
+ok "15 days left: asks Caddy to renew, no alarm yet" "grep -q 'restart caddy' $W/systemctl.log && ! grep -q 'certificate ending' $W/alerts.log"
 reset; echo 5 > "$W/cert-days"; run
 ok "5 days left: alerts" "grep -q 'HTTPS certificate ending' $W/alerts.log"
 

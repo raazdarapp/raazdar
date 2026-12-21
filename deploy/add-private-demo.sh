@@ -19,7 +19,7 @@ p = "/etc/caddy/Caddyfile"; s = open(p).read()
 s = re.sub(r"\n# raazdar-demo\n" + re.escape(sys.argv[1]) + r" \{.*?\n\}\n", "\n", s, flags=re.S)
 open(p, "w").write(s)
 PY
-  systemctl daemon-reload; systemctl reload caddy || true
+  systemctl daemon-reload; systemctl restart caddy || true  # "admin off" in our Caddy setup: reload is impossible
   echo "✅ Demo removed. Its data is still in /var/lib/$UNIT (delete it with: rm -rf /var/lib/$UNIT /var/lib/private/$UNIT)"; exit 0
 fi
 

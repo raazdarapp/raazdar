@@ -86,7 +86,7 @@ if [ -f "$CADDYFILE" ]; then
     END=$(echo | timeout 10 openssl s_client -servername "$DOM" -connect 127.0.0.1:443 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2)
     if [ -n "$END" ]; then
       DAYS=$(( ($(date -d "$END" +%s) - NOW) / 86400 )); CHECKS+=("certificate:${DAYS} days")
-      if [ "$DAYS" -lt 20 ]; then systemctl reload caddy >/dev/null 2>&1; ACT+=("HTTPS certificate had $DAYS days left; asked Caddy to renew it"); fi
+      if [ "$DAYS" -lt 20 ]; then systemctl restart caddy >/dev/null 2>&1; ACT+=("HTTPS certificate had $DAYS days left; asked Caddy to renew it"); fi
       [ "$DAYS" -lt 7 ] && { PROB+=("HTTPS certificate ends in $DAYS days"); once_a_day cert && notify "HTTPS certificate ending" "The certificate for $DOM ends in $DAYS days and hasn't renewed. Check: journalctl -u caddy -n 30" 4; }
     fi
   fi

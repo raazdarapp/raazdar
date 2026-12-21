@@ -93,10 +93,11 @@ if [ -f /etc/caddy/Caddyfile ] && ! grep -q "rzsentry" /etc/caddy/Caddyfile; the
   cp -a /etc/caddy/Caddyfile /etc/caddy/Caddyfile.before-sentry
   python3 "$SRC/deploy/caddy-sentry.py" /etc/caddy/Caddyfile >/dev/null
   if ! grep -q "rzsentry" /etc/caddy/Caddyfile; then echo "ℹ️  Caddy setup is custom, so the Sentry address rule wasn't added (SSH and server protection still work)"
-  elif caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 && systemctl reload caddy; then
+  # (our Caddy runs with "admin off", which makes "reload" impossible, so it is restarted: a second's pause)
+  elif caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 && systemctl restart caddy && sleep 2 && systemctl is-active --quiet caddy; then
     echo "✅ Sentry can now see who attacks the website (only attackers' and owner-panel addresses; users' stay hidden)"
   else
-    cp -a /etc/caddy/Caddyfile.before-sentry /etc/caddy/Caddyfile; systemctl reload caddy 2>/dev/null || true
+    cp -a /etc/caddy/Caddyfile.before-sentry /etc/caddy/Caddyfile; systemctl restart caddy 2>/dev/null || true
     echo "⚠️  Couldn't add the Sentry address rule to Caddy (old setup kept, site unaffected). Send this screen to your developer."
   fi
 fi
