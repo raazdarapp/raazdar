@@ -353,6 +353,19 @@
 
     <!-- SETTINGS -->
     <section class="view hidden" data-view="settings">
+      <div class="card">
+        <div class="card-h"><h3>Sentry: security operations</h3><span id="snpill" class="pill"></span></div>
+        <p class="muted">The server's security guard. Every minute it blocks addresses that attack Raazdar (scanners, injection attempts, owner-panel and SSH guessing), watches for new SSH keys, accounts, open ports, firewall or SSH changes, malware and tampered Raazdar files, puts back what it can and alerts your phone. A report arrives every morning at 9:00 and a summary every Monday. It only ever sees addresses of attacks and server logins, never users or messages.</p>
+        <div id="snbody" class="kv"></div>
+        <h4 class="tiny muted" style="margin-top:12px">Blocked now</h4>
+        <ul class="feed" id="snbans"></ul>
+        <h4 class="tiny muted" style="margin-top:12px">Recent incidents</h4>
+        <ul class="feed" id="snevents"></ul>
+        <h4 class="tiny muted" style="margin-top:12px">Weak spots to fix</h4>
+        <ul class="feed" id="snvulns"></ul>
+        <details style="margin-top:10px"><summary class="tiny">Latest report</summary><pre id="snreport" class="tiny" style="white-space:pre-wrap"></pre></details>
+        <p class="tiny muted">On the server: <code>raazdar-sentry investigate</code> (last 7 days) · <code>raazdar-sentry unban ADDRESS</code> · <code>raazdar-sentry trust ADDRESS</code> (your office) · <code>raazdar-sentry accept</code> (after you add an SSH key yourself)</p>
+      </div>
       <div class="grid2">
         <div class="card">
           <div class="card-h"><h3>Two-step sign-in</h3><span id="tspill" class="pill"></span></div>

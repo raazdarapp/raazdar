@@ -65,6 +65,15 @@ jobs:
           sleep 3
           PORT=4005 python security/feature_security_dec6.py | tee i.txt
           if grep -q "^FAIL" i.txt; then echo "::error::Invite race regression"; exit 1; fi
+      - name: Sentry blocks attackers, never the owner; restores tampered files
+        run: python security/feature_sentry.py | tee sn.txt; ! grep -q "^FAIL" sn.txt
+      - name: Attacks are recorded for Sentry, ordinary visits are not
+        run: |
+          export LIC_DIR=$(mktemp -d)
+          PORT=4006 node server.js > /tmp/a.log 2>&1 &
+          sleep 3
+          PORT=4006 METRICS_WAIT=62 python security/feature_attack_signals.py | tee as.txt
+          if grep -q "^FAIL" as.txt; then echo "::error::Attack-signal regression"; exit 1; fi
       - name: Fuzz the server (hostile and random messages)
         run: |
           python security/fuzz_server.py 3999 4000 | tee fuzz.txt

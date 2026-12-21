@@ -10,3 +10,4 @@ public/ota-base.json
 *.pfx
 *.p8
 *.pem
+__pycache__/

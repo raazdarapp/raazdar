@@ -442,6 +442,31 @@ function secLogsText() {
   try { for (const n of fs.readdirSync(SECLOG_DIR).sort()) out += "\n===== " + n + " =====\n" + fs.readFileSync(path.join(SECLOG_DIR, n), "utf8"); } catch {}
   return out;
 }
+// ---- Attack signals for Raazdar Sentry (deploy/sentry.py) ----
+// Only requests that ARE attacks are written down, with the sender's address, so Sentry can block that address.
+// Ordinary visitors and users are never recorded. Owner sign-ins record the owner's address so Sentry never blocks the owner.
+const PROBE_PATH = /(^|\/)(\.env|\.git|\.svn|\.hg|\.aws|\.ssh|\.htaccess|\.htpasswd|\.DS_Store|wp-(admin|login|content|includes|config)|xmlrpc\.php|phpmyadmin|phpinfo|pma|adminer|cgi-bin|server-status|actuator|vendor\/phpunit|boaform|HNAP1|owa\/|autodiscover|solr|jenkins|manager\/html|console\/|\.vscode|config\.(php|yml|yaml)|id_rsa|shell|setup\.cgi)|\.(php\d?|asp|aspx|jsp|cgi|sql|bak|old|swp|tgz|7z|rar)$|\/etc\/passwd|\.\.(\/|%2f)/i;
+const PROBE_QS = /(union(\s|\+|%20)+(all(\s|\+|%20)+)?select|<script|%3cscript|\bor(\s|\+|%20)+1=1|'(\s|\+|%20)*or(\s|\+|%20)*'|sleep\(\d|benchmark\(|\$\{jndi:|%24%7bjndi|\/etc\/passwd|%2e%2e%2f|\.\.%2f|base64_decode|eval\()/i;
+const metrics = { req: 0, e4: 0, e5: 0, r429: 0, reg: 0, threats: 0, adminFail: 0 };
+const threatTimes = [];
+function clientIp(req) { // behind Caddy the real address is the first X-Forwarded-For entry (Caddy replaces any the client sends)
+  const ra = String(req.socket.remoteAddress || ""), proxied = /^(127\.|::1$|::ffff:127\.)/.test(ra);
+  const x = proxied ? String(req.headers["x-forwarded-for"] || "").split(",")[0].trim() : ra.replace(/^::ffff:/, "");
+  return /^[0-9a-f.:]{3,45}$/i.test(x) && !/^(127\.|::1$)/.test(x) ? x : "";
+}
+function secAppend(file, line) { try { fs.mkdirSync(SECLOG_DIR, { recursive: true, mode: 0o700 }); fs.appendFileSync(path.join(SECLOG_DIR, file), line + "\n", { mode: 0o600 }); } catch {} }
+function threat(req, what) {
+  metrics.threats++; if (/owner panel/.test(what)) metrics.adminFail++;
+  const ip = clientIp(req); if (!ip) return;
+  const now = Date.now(); while (threatTimes.length && now - threatTimes[0] > 60e3) threatTimes.shift();
+  if (threatTimes.length >= 240) return; threatTimes.push(now); // a flood can't fill the disk
+  secAppend("threats.log", `${new Date(now).toISOString()} ${ip} ${String(what).replace(/[^\w .:/-]/g, "").slice(0, 90)}`);
+}
+function trustIp(req) { const ip = clientIp(req); if (ip) secAppend("trusted.log", `${new Date().toISOString()} ${ip} owner sign-in`); }
+setInterval(() => { // counters only (no addresses), read by Sentry every minute to spot floods and outages
+  try { fs.mkdirSync(SECLOG_DIR, { recursive: true, mode: 0o700 }); fs.writeFileSync(path.join(SECLOG_DIR, "metrics.json"), JSON.stringify({ t: Date.now(), ...metrics, ws: wss ? wss.clients.size : 0, rss: Math.round(process.memoryUsage().rss / 1048576) }), { mode: 0o600 }); } catch {}
+  for (const k of Object.keys(metrics)) metrics[k] = 0;
+}, 60e3).unref();
 const passText = (p) => `rzpass1|${p.id}|${p.tier}|${p.exp}|${p.seats || 0}|${p.org || ""}`;
 const seatText = (c) => `rzseat1|${c.org}|${c.id}|${c.seat}|${c.cid}|${c.exp}`;
 // Passes are checked only by this server, so since 7.13 they also carry a keyed hash (HMAC-SHA-384 with a server
@@ -634,7 +659,9 @@ function readBody(req, limit = 8192) {
 
 const server = http.createServer(async (req, res) => {
   headers(res, req.headers.host);
-  if (!["GET", "HEAD", "POST", "OPTIONS"].includes(req.method)) { res.writeHead(405, { Allow: "GET, POST" }); return res.end(); }
+  metrics.req++; res.on("finish", () => { const c = res.statusCode; if (c >= 500) metrics.e5++; else if (c === 429) metrics.r429++; else if (c >= 400) metrics.e4++; });
+  if (!["GET", "HEAD", "POST", "OPTIONS"].includes(req.method)) { threat(req, "unusual method " + String(req.method).slice(0, 10)); res.writeHead(405, { Allow: "GET, POST" }); return res.end(); }
+  if (PROBE_QS.test(req.url)) threat(req, "injection probe");
   const url = new URL(req.url, "http://x");
   // The Android app runs its bundled code from its own origin and calls the API cross-origin.
   // The iPhone app does the same from capacitor://localhost.
@@ -755,7 +782,7 @@ const server = http.createServer(async (req, res) => {
       const ik = typeof ikem === "string" && typeof isig === "string" && unb64(ikem).length === KEM2_LEN && (await verify(signRaw, isig, concat(new TextEncoder().encode("rzikem1|"), unb64(ikem)))) ? { ikem, isig } : {};
       // post-quantum identity signing key (ML-DSA-87, 7.13), vouched for by the classic identity key
       if (typeof dsa === "string" && typeof dsig === "string" && unb64(dsa).length === DSA_PK_LEN && (await verify(signRaw, dsig, concat(new TextEncoder().encode("rzdsa1|"), unb64(dsa))))) Object.assign(ik, { dsa, dsig });
-      if (!u) { db.users[id] = { sign, ecdh, sig, spk: pubSpk(spk), ...ik, ...(rec ? { consent: rec } : {}) }; if (plans) { dayRec().ids++; dailyDirty = true; } }
+      if (!u) { metrics.reg++; db.users[id] = { sign, ecdh, sig, spk: pubSpk(spk), ...ik, ...(rec ? { consent: rec } : {}) }; if (plans) { dayRec().ids++; dailyDirty = true; } }
       else if (u.sign === sign) {
         // Security fix (Dec 2026): everything in this request is public (anyone can fetch it from /api/keys), so for an
         // ID the server already knows it must not REPLACE keys, or anyone could roll a user back to an old prekey.
@@ -872,11 +899,15 @@ const server = http.createServer(async (req, res) => {
         if (tsec && !totpOk(tsec, req.headers["x-admin-otp"])) { // wrong codes count toward the lock too, or a stolen key could guess all 1,000,000 codes (security fix, Dec 2026)
           if (now - adminLock.t > 15 * 60e3) { adminLock.t = now; adminLock.n = 0; }
           if (++adminLock.n >= 8) { adminLock.until = now + 15 * 60e3; alert("Owner panel locked", "Wrong 6-digit codes with the right admin key. The panel is locked for 15 minutes. If this wasn't you, change the admin key now.", { prio: 5, tag: "warning", key: "lock", every: 15 * 60e3 }); }
+          threat(req, "owner panel wrong 6-digit code");
           secLog("owner panel: right key but wrong 6-digit code from " + String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "?").split(",")[0].trim()); return sendJson(res, 401, { error: tsec && !req.headers["x-admin-otp"] ? "otp" : "Wrong 6-digit code" }); }
-        const t = randomId().replace(/[+/=]/g, ""); adminSessions.set(t, { exp: now + ADMIN_IDLE, born: now }); secLog("owner panel: signed in" + (tsec ? " (two-step)" : "")); alert("Owner panel sign-in", "Someone signed in to the owner panel" + (tsec ? " with the key and the 6-digit code" : " with the admin key") + ". If this wasn't you, change the admin key now.", { tag: "key" });
+        const t = randomId().replace(/[+/=]/g, ""); adminSessions.set(t, { exp: now + ADMIN_IDLE, born: now }); secLog("owner panel: signed in" + (tsec ? " (two-step)" : "") + " from " + (clientIp(req) || "?")); trustIp(req); alert("Owner panel sign-in", "Someone signed in to the owner panel" + (tsec ? " with the key and the 6-digit code" : " with the admin key") + ". If this wasn't you, change the admin key now.", { tag: "key" });
         return sendJson(res, 200, { session: t, twoStep: !!tsec, idleMin: ADMIN_IDLE / 60e3 });
       } else if (keyOk && !tsec) authed = true; // scripts may still use the key directly while two-step login is off
+      if (!authed && !req.headers["x-admin-key"]) // no key given: an owner-panel tab whose session ended (it refreshes every 15 s). Not a guess,
+        return sendJson(res, 401, { error: "Signed out. Please sign in again." }); // so it doesn't count toward the lock (false "8 wrong admin keys" alerts, Dec 2026)
       if (!authed) {
+        threat(req, "owner panel wrong key");
         if (now - adminLock.t > 15 * 60e3) { adminLock.t = now; adminLock.n = 0; }
         if (++adminLock.n >= 8) { adminLock.until = now + 15 * 60e3; alert("Owner panel locked", "8 wrong admin keys in 15 minutes. The panel is locked for 15 minutes. If this wasn't you, change the admin key.", { prio: 4, tag: "warning", key: "lock", every: 15 * 60e3 }); }
         // a failed owner-panel login is an attack on us, not a user: record where it came from
@@ -972,7 +1003,11 @@ const server = http.createServer(async (req, res) => {
         return res.end(raw);
       }
       if (op === "seclogs") { secLog("owner panel: security logs downloaded"); res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Content-Disposition": `attachment; filename="raazdar-security-logs-${new Date().toISOString().slice(0, 10)}.txt"`, "Cache-Control": "no-store" }); return res.end(secLogsText()); }
-      if (!["stats", "check", "lookup", "ban", "unban", "history", "activity", "totp_setup", "analytics", "money", "reports", "report_update", "report_delete", "alerts", "legal", "private", "invite_make", "invite_revoke"].includes(op)) secLog("owner panel: " + op + (op === "vouchers" ? ` (${body.count || "?"} × ${body.tier === "work" ? "work" : "plus"} ${body.months || "?"}m)` : ""));
+      if (!["stats", "check", "lookup", "ban", "unban", "history", "activity", "totp_setup", "analytics", "money", "reports", "report_update", "report_delete", "alerts", "legal", "private", "invite_make", "invite_revoke", "sentry", "guardian"].includes(op)) secLog("owner panel: " + op + (op === "vouchers" ? ` (${body.count || "?"} × ${body.tier === "work" ? "work" : "plus"} ${body.months || "?"}m)` : ""));
+      if (op === "sentry") { // written every minute by deploy/sentry.py (blocks attackers, watches for tampering, reports)
+        let g = null; try { g = JSON.parse(fs.readFileSync(path.join(STATE_DIR, "sentry.json"), "utf8")); } catch {}
+        return sendJson(res, 200, { installed: !!g, ...(g || {}) });
+      }
       if (op === "guardian") { // status written every 5 minutes by deploy/guardian.sh (the self-repair agent)
         let g = null; try { g = JSON.parse(fs.readFileSync(path.join(STATE_DIR, "guardian.json"), "utf8")); } catch {}
         return sendJson(res, 200, { installed: !!g, ...(g || {}), private: isPrivate() });
@@ -1236,9 +1271,9 @@ const server = http.createServer(async (req, res) => {
     if (route === "/app") return sendFile(res, path.join(PUBLIC_DIR, "index.html"));
     if (SITE_PAGES[route]) return sendFile(res, path.join(PUBLIC_DIR, "site", SITE_PAGES[route]));
     const file = path.normalize(path.join(PUBLIC_DIR, url.pathname));
-    if (!file.startsWith(PUBLIC_DIR + path.sep)) { res.writeHead(403); return res.end(); }
+    if (!file.startsWith(PUBLIC_DIR + path.sep)) { threat(req, "path traversal"); res.writeHead(403); return res.end(); }
     fs.readFile(file, (err, buf) => {
-      if (err) return sendFile(res, path.join(PUBLIC_DIR, "site", "404.html"), 404);
+      if (err) { if (PROBE_PATH.test(url.pathname)) threat(req, "scanner probe " + url.pathname.slice(0, 40)); return sendFile(res, path.join(PUBLIC_DIR, "site", "404.html"), 404); }
       res.writeHead(200, { "Content-Type": MIME[path.extname(file)] || "application/octet-stream" });
       res.end(buf);
     });

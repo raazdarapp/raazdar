@@ -64,7 +64,7 @@ function show(v) {
   $$(".view").forEach((s) => s.classList.toggle("hidden", s.dataset.view !== v));
   $("#vtitle").textContent = VIEWS[v][0]; $("#vsub").textContent = VIEWS[v][1];
   if (v === "activity") loadActivity();
-  if (v === "settings") loadAlerts();
+  if (v === "settings") { loadAlerts(); loadSentry(); }
   if (v === "private" && self.loadPrivate) loadPrivate();
   if (v === "money") loadMoney();
   if (v === "reports") loadReports();
@@ -291,6 +291,18 @@ function drawAlerts(a) {
     $("#almute").innerHTML = MUTES.map(([t, l]) => `<label class="check"><input type="checkbox" data-mute="${t}" ${a.mute && a.mute[t] ? "" : "checked"}> ${l}</label>`).join("") + `<span class="tiny muted">Urgent alerts (child safety, locked panel, low memory or disk) are always sent.</span>`;
     $$("[data-mute]").forEach((c) => (c.onchange = () => api("alerts", { action: "mute", tag: c.dataset.mute, on: !c.checked }).catch(handle)));
   }
+}
+async function loadSentry() {
+  let g; try { g = await api("sentry"); } catch (e) { return handle(e); }
+  const when = (t) => new Date(t).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+  if (!g.installed) { $("#snpill").textContent = "Starts after the next update"; $("#snpill").className = "pill warn"; $("#snbody").innerHTML = `<b>Status</b><span>Run <code>ghostchat-update</code> on the server</span>`; return; }
+  const late = Date.now() - g.t > 5 * 60e3, sev = { critical: "bad", high: "bad", medium: "warn", low: "", info: "" };
+  $("#snpill").textContent = late ? "Not reporting" : g.ok ? "All clear" : "Needs attention"; $("#snpill").className = "pill " + (late || !g.ok ? "bad" : "ok");
+  $("#snbody").innerHTML = `<b>Last check</b><span>${esc(when(g.t))}${late ? " (late: is the server on?)" : ""}</span><b>Attacks (24 h)</b><span>${esc(g.attacks24h)}</span><b>Blocked now</b><span>${esc(g.blockedNow)}</span><b>Server logins (24 h)</b><span>${esc(g.logins24h)}</span><b>Risk (last report)</b><span>${esc(g.risk || "first report at 9:00")}</span><b>AI analyst</b><span>${g.ai ? "On" : "Off (optional: save an Anthropic API key in /etc/raazdar/ai.key)"}</span>`;
+  $("#snbans").innerHTML = (g.bans || []).slice(0, 12).map((b) => `<li><code>${esc(b.ip)}</code> <span class="tiny muted">until ${esc(when(b.until))} · ${esc(b.reason)}</span></li>`).join("") || `<li class="tiny muted">Nobody right now</li>`;
+  $("#snevents").innerHTML = (g.events || []).slice(0, 10).map((e) => `<li><span class="pill tiny ${sev[e.sev] || ""}">${esc(e.sev)}</span> <b>${esc(e.title)}</b> <span class="tiny muted">${esc(when(e.t))}</span><div class="tiny">${esc(e.detail)}</div></li>`).join("") || `<li class="tiny muted">None</li>`;
+  $("#snvulns").innerHTML = (g.vulns || []).map((x) => `<li><span class="pill tiny ${sev[x.sev] || ""}">${esc(x.sev)}</span> ${esc(x.what)}<div class="tiny muted">Fix: ${esc(x.fix)}</div></li>`).join("") || `<li class="tiny muted">${g.risk ? "None found" : "Checked with the first daily report"}</li>`;
+  $("#snreport").textContent = g.report || "The first report arrives at 9:00 India time.";
 }
 async function loadAlerts(action) { try { drawAlerts(await api("alerts", action ? { action } : {})); } catch (e) { handle(e); } }
 $("#alon").onclick = () => loadAlerts("create");

@@ -59,6 +59,23 @@ WantedBy=timers.target
 GTM
 systemctl daemon-reload; systemctl enable --now raazdar-guardian.timer >/dev/null 2>&1 && echo "✅ Guardian on (checks and repairs the server every 5 minutes)"
 
+# Sentry: the security operations agent (every minute; see deploy/sentry.py). Blocks attacking addresses in its own
+# nftables table (ufw keeps working), watches for tampering and malware, restores Raazdar's files, reports daily.
+command -v nft >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nftables >/dev/null 2>&1 || true
+command -v conntrack >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq conntrack >/dev/null 2>&1 || true
+# (the nftables *service* stays off: its config would wipe ufw's rules on start; Sentry adds its own table itself)
+install -m 700 "$SRC/deploy/sentry.py" /usr/local/sbin/raazdar-sentry
+/usr/local/sbin/raazdar-sentry baseline-app >/dev/null 2>&1 || true   # these just-installed files are the verified release
+for u in sentry:"Raazdar Sentry (security checks)":"" sentry-report:"Raazdar Sentry daily report":" report" sentry-weekly:"Raazdar Sentry weekly summary":" report --weekly"; do
+  IFS=: read -r name desc arg <<< "$u"
+  printf '[Unit]\nDescription=%s\nAfter=network-online.target\n[Service]\nType=oneshot\nExecStart=/usr/local/sbin/raazdar-sentry%s\nNice=5\nTimeoutStartSec=300\n' "$desc" "$arg" > /etc/systemd/system/raazdar-$name.service
+done
+printf '[Unit]\nDescription=Run Raazdar Sentry every minute\n[Timer]\nOnBootSec=1min\nOnUnitActiveSec=1min\nAccuracySec=5s\n[Install]\nWantedBy=timers.target\n' > /etc/systemd/system/raazdar-sentry.timer
+printf '[Unit]\nDescription=Raazdar Sentry daily report (09:00 India time)\n[Timer]\nOnCalendar=*-*-* 03:30:00 UTC\nPersistent=true\n[Install]\nWantedBy=timers.target\n' > /etc/systemd/system/raazdar-sentry-report.timer
+printf '[Unit]\nDescription=Raazdar Sentry weekly summary (Monday 09:30 India time)\n[Timer]\nOnCalendar=Mon *-*-* 04:00:00 UTC\nPersistent=true\n[Install]\nWantedBy=timers.target\n' > /etc/systemd/system/raazdar-sentry-weekly.timer
+systemctl daemon-reload; systemctl enable --now raazdar-sentry.timer raazdar-sentry-report.timer raazdar-sentry-weekly.timer >/dev/null 2>&1 \
+  && echo "✅ Sentry on (blocks attackers, watches for tampering, reports daily at 9:00 · raazdar-sentry status / investigate)"
+
 systemctl daemon-reload
 systemctl restart ghostchat
 systemctl is-enabled --quiet raazdar-demo 2>/dev/null && systemctl restart raazdar-demo || true # the private demo server, if installed
