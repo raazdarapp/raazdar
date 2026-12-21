@@ -549,7 +549,10 @@ const invPending = new Set(); // invites being used right now: the same code sen
 const memHash = (id) => createHash("sha256").update("rz-member:" + (plans && plans.mac || "") + ":" + id).digest("base64url").slice(0, 22);
 function memberAdd(id, staff) { plans.priv = plans.priv || { on: false, name: "" }; const h = memHash(id); plans.priv.members = [...new Set([...(plans.priv.members || []), h])]; if (staff) plans.priv.staff = [...new Set([...(plans.priv.staff || []), h])]; }
 function memberDrop(id) { if (!plans.priv) return; const h = memHash(id); plans.priv.members = (plans.priv.members || []).filter((x) => x !== h); plans.priv.staff = (plans.priv.staff || []).filter((x) => x !== h); }
-const famSeen = new Set(); setInterval(() => famSeen.clear(), 5 * 60e3).unref(); // signatures seen recently (no replays)
+// signed requests seen recently (no replays). Each is kept until it is too old to be accepted anyway (ts must be within
+// 120 s), so there is no moment when a captured request can be sent again (bug bounty RZ-B4EEE3: the set used to be
+// emptied every 5 minutes, and a request replayed just after that ran twice).
+const famSeen = new Map(); setInterval(() => { const cut = Date.now() - 300e3; for (const [k, t] of famSeen) if (t < cut) famSeen.delete(k); }, 30e3).unref();
 const isMember = (id) => !!(plans.priv && (plans.priv.members || []).includes(memHash(id)));
 const wasStaff = (id) => !!(plans.priv && (plans.priv.staff || []).includes(memHash(id)));
 // ---- Legacy letters: sealed letters released to named heirs if the writer stops opening Raazdar ----
@@ -693,7 +696,7 @@ const server = http.createServer(async (req, res) => {
       if (!u || !Number.isFinite(ts) || Math.abs(Date.now() - ts) > 120e3 || typeof b.sig !== "string") return sendJson(res, 401, { error: "Not signed in" });
       if (!(await verify(unb64(u.sign), b.sig, new TextEncoder().encode(`rzfam1|${id}|${ts}|${op}|${JSON.stringify(body)}`)))) return sendJson(res, 401, { error: "Not signed in" });
       { const fk = createHash("sha256").update(`${id}|${ts}|${op}|${JSON.stringify(body)}`).digest("hex"); // an ECDSA signature can be re-encoded, the message can't
-        if (famSeen.has(fk)) return sendJson(res, 401, { error: "Not signed in" }); famSeen.add(fk); }
+        if (famSeen.has(fk)) return sendJson(res, 401, { error: "Not signed in" }); famSeen.set(fk, Date.now()); }
       const P = plans.priv, admin = (P.admins || []).includes(id), now = Date.now();
       if (op === "whoami") return sendJson(res, 200, { admin, name: P.name || "", admins: P.admins || [], notice: plans.notice || "", dir: P.dir || null, rule: P.rule || null, staff: !!u.staff });
       if (!admin) return sendJson(res, 403, { error: "Only family admins can do this" });
@@ -1038,7 +1041,7 @@ const server = http.createServer(async (req, res) => {
         if (!name || !(months >= 1 && months <= 36) || !(seats >= 1 && seats <= 5000) || !(hours >= 1 && hours <= 720)) return sendJson(res, 400, { error: "Check the firm name and numbers" });
         const code = makeVoucher("work", months, seats), v = readCode(code), key = crypto.randomBytes(9).toString("base64url"), now2 = Date.now();
         plans.setups = plans.setups || {};
-        for (const [k, x] of Object.entries(plans.setups)) if (now2 - x.made > 400 * 864e5) delete plans.setups[k]; // keep about a year
+        for (const [k, x] of Object.entries(plans.setups)) if (now2 - x.made > 400 * 864e5) { plans.spentSet.add(x.spent); delete plans.setups[k]; } // keep about a year; the code itself dies with its record (bug bounty RZ-B4EEE3: an expired setup code redeemed again once its record was gone)
         plans.setups[key] = { name, seats, months, made: now2, exp: now2 + hours * 36e5, spent: v.spent };
         plans.issued[`work-${months}m`] = (plans.issued[`work-${months}m`] || 0) + 1;
         secLog(`owner panel: setup link made for a ${seats}-seat firm`); savePlans();
