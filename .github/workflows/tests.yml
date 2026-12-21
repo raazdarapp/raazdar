@@ -78,6 +78,8 @@ jobs:
         run: bash security/feature_caddy_rule.sh
       - name: Bug bounty RZ-B4EEE3 stays fixed (expired setup codes, family-console replays)
         run: PORT=4007 python security/feature_bounty_rz_b4eee3.py
+      - name: Mail Desk (emails become tickets, no loops, nothing sent without the owner)
+        run: PORT=4008 python security/feature_maildesk.py
       - name: Fuzz the server (hostile and random messages)
         run: |
           python security/fuzz_server.py 3999 4000 | tee fuzz.txt

@@ -442,6 +442,57 @@ function secLogsText() {
   try { for (const n of fs.readdirSync(SECLOG_DIR).sort()) out += "\n===== " + n + " =====\n" + fs.readFileSync(path.join(SECLOG_DIR, n), "utf8"); } catch {}
   return out;
 }
+// ---- Mail Desk (deploy/maildesk.py): emails to the privacy address become report tickets ----
+// The agent (root) reads the mailbox and drops each email in maildesk/in; we make or update the ticket and answer in
+// maildesk/done. Replies the owner approves go to maildesk/out; the agent sends them and reports back in maildesk/sent.
+const MAILDESK = path.join(STATE_DIR, "maildesk");
+const TICKET_RE = /\[?(RZ-[0-9A-F]{6})\]?/;
+function mdRead(dir) { try { return fs.readdirSync(path.join(MAILDESK, dir)).filter((f) => /^[\w.-]+\.json$/.test(f)); } catch { return []; } }
+function mdTake(dir, f) { const p = path.join(MAILDESK, dir, f); try { const v = JSON.parse(fs.readFileSync(p, "utf8")); fs.unlinkSync(p); return v; } catch { try { fs.unlinkSync(p); } catch {} return null; } }
+function mdWrite(dir, f, v) { const d = path.join(MAILDESK, dir); fs.mkdirSync(d, { recursive: true, mode: 0o700 }); fs.writeFileSync(path.join(d, f + ".tmp"), JSON.stringify(v), { mode: 0o600 }); fs.renameSync(path.join(d, f + ".tmp"), path.join(d, f)); }
+const clip = (v, n) => String(v || "").replace(/\r/g, "").slice(0, n);
+async function mailDeskTick() {
+  if (!plans || !fs.existsSync(MAILDESK)) return;
+  plans.reports = plans.reports || {}; let changed = false;
+  for (const f of mdRead("in")) {
+    const m = mdTake("in", f); if (!m || typeof m.from !== "string") continue;
+    const subject = clip(m.subject, 200), text = clip(m.text, 12000).trim() || "(no text)", from = clip(m.from, 120), msgId = clip(m.msgId, 300);
+    const draft = clip(m.draft, 6000), cat = typeof m.cat === "string" && Object.hasOwn(REPORT_CATS, m.cat) ? m.cat : "other";
+    // a reply to an earlier email joins its ticket: by the [RZ-XXXXXX] tag in the subject, or by the thread's message IDs
+    let ticket = (subject.match(TICKET_RE) || [])[1];
+    const owner = (r) => String((r.mail && r.mail.from) || r.contact || "").toLowerCase().includes(from.toLowerCase());   // only the original sender can add to a ticket
+    if (!(ticket && Object.hasOwn(plans.reports, ticket) && owner(plans.reports[ticket]))) {
+      ticket = null; const refs = Array.isArray(m.refs) ? m.refs.map(String) : [];
+      for (const [k, r] of Object.entries(plans.reports)) if (r.mail && (r.mail.ids || []).some((id) => refs.includes(id))) { ticket = k; break; }
+    }
+    let isNew = false;
+    if (ticket) {
+      const r = plans.reports[ticket]; r.thread = r.thread || []; r.thread.push({ t: Date.now(), dir: "in", subject, text });
+      if (!r.mail) r.mail = { from, name: clip(m.name, 80), subject, ids: [] };   // a website ticket the reporter now answers by email
+      r.mail.ids = [...(r.mail.ids || []), msgId].filter(Boolean).slice(-30); r.mail.last = msgId || r.mail.last;
+      if (draft) r.draft = draft; if (["resolved", "closed"].includes(r.status)) { r.status = "ack"; delete r.doneAt; }
+      alert("Email reply on " + ticket, `${from} wrote again. Open the owner panel → Reports.`, { tag: "inbox_tray", key: "mail" + ticket, every: 600e3 });
+    } else {
+      do { ticket = "RZ-" + crypto.randomBytes(4).toString("hex").toUpperCase().slice(0, 6); } while (plans.reports[ticket]);
+      plans.reports[ticket] = { t: Math.min(Date.now(), +m.date || Date.now()), cat, about: "", text: (subject ? "Subject: " + subject + "\n\n" : "") + text, contact: from, src: "email", status: "new", notes: [], reply: "",
+        tok: createHash("sha256").update(crypto.randomBytes(12)).digest("hex"), mail: { from, name: clip(m.name, 80), subject, ids: [msgId].filter(Boolean), last: msgId }, thread: [{ t: Date.now(), dir: "in", subject, text }], draft };
+      isNew = true;
+      alert(cat === "child" ? "URGENT: child safety email" : "New email: " + REPORT_CATS[cat], `Ticket ${ticket} from ${from}. ${draft ? "A draft reply is ready. " : ""}Open the owner panel → Reports.`, { prio: cat === "child" ? 5 : cat === "security" ? 4 : 3, tag: cat === "child" ? "rotating_light" : "inbox_tray" });
+    }
+    mdWrite("done", f, { ticket, isNew }); changed = true;
+  }
+  for (const f of mdRead("sent")) {
+    const s2 = mdTake("sent", f); const r = s2 && plans.reports[s2.ticket]; if (!r) continue;
+    r.thread = r.thread || [];
+    if (s2.kind === "ack") r.thread.push({ t: Date.now(), dir: "out", auto: true, text: clip(s2.text, 3000), ok: !!s2.ok });
+    else { const it = r.thread.find((x) => x.id === s2.id); if (it) { it.pending = false; it.ok = !!s2.ok; it.err = s2.ok ? undefined : clip(s2.err, 200); } if (!s2.ok) alert("Email not sent", `The reply on ${s2.ticket} couldn't be sent: ${clip(s2.err, 120)}. It's still in the owner panel.`, { prio: 4, tag: "warning" }); }
+    if (s2.ok && s2.msgId) r.mail.ids = [...(r.mail.ids || []), clip(s2.msgId, 300)].slice(-30);
+    changed = true;
+  }
+  if (changed) { reportsPrune(); savePlans(); }
+}
+setInterval(() => { mailDeskTick().catch(() => {}); }, 5e3).unref();
+
 // ---- Attack signals for Raazdar Sentry (deploy/sentry.py) ----
 // Only requests that ARE attacks are written down, with the sender's address, so Sentry can block that address.
 // Ordinary visitors and users are never recorded. Owner sign-ins record the owner's address so Sentry never blocks the owner.
@@ -923,7 +974,7 @@ const server = http.createServer(async (req, res) => {
       if (op === "logout") { adminSessions.delete(tok); return sendJson(res, 200, { ok: true }); }
       if (op === "history") return sendJson(res, 200, { points: adminHistory });
       if (op === "reports") { // the inbox: newest first, with deadlines
-        const list = Object.entries(plans.reports || {}).map(([k, v]) => ({ ticket: k, t: v.t, cat: v.cat, catName: REPORT_CATS[v.cat], about: v.about, text: v.text, contact: v.contact, src: v.src, status: v.status, notes: v.notes || [], reply: v.reply || "", ackAt: v.ackAt || null, doneAt: v.doneAt || null }));
+        const list = Object.entries(plans.reports || {}).map(([k, v]) => ({ ticket: k, t: v.t, cat: v.cat, catName: REPORT_CATS[v.cat], about: v.about, text: v.text, contact: v.contact, src: v.src, status: v.status, notes: v.notes || [], reply: v.reply || "", ackAt: v.ackAt || null, doneAt: v.doneAt || null, mail: v.mail ? { from: v.mail.from, name: v.mail.name, subject: v.mail.subject } : null, thread: v.thread || [], draft: v.draft || "" }));
         list.sort((a, b) => b.t - a.t); return sendJson(res, 200, { reports: list });
       }
       if (op === "report_update") {
@@ -935,6 +986,16 @@ const server = http.createServer(async (req, res) => {
         if (typeof body.reply === "string") r.reply = body.reply.slice(0, 2000);
         if (typeof body.note === "string" && body.note.trim()) r.notes.push({ t: Date.now(), n: body.note.trim().slice(0, 1000) });
         savePlans(); return sendJson(res, 200, { ok: true });
+      }
+      if (op === "mail_send") { // the owner approved a reply: the Mail Desk agent sends it from the privacy address
+        const t = String(body.ticket || ""), r = plans.reports && Object.hasOwn(plans.reports, t) ? plans.reports[t] : null;
+        if (!r || !r.mail) return sendJson(res, 404, { error: "That ticket didn't come by email" });
+        const text = String(body.text || "").replace(/\r/g, "").trim().slice(0, 8000); if (text.length < 5) return sendJson(res, 400, { error: "Write the reply first" });
+        const id = crypto.randomBytes(6).toString("hex"), subj = r.mail.subject.replace(TICKET_RE, "").replace(/^\s*(re|fwd?):\s*/i, "").trim();
+        mdWrite("out", `${t}-${id}.json`, { ticket: t, id, to: r.mail.from, subject: `Re: ${subj || "your message"} [${t}]`, text, inReplyTo: r.mail.last || "", refs: (r.mail.ids || []).slice(-10) });
+        r.thread = r.thread || []; r.thread.push({ t: Date.now(), dir: "out", id, text, pending: true }); r.draft = "";
+        if (["ack", "resolved", "closed"].includes(body.status) && body.status !== r.status) { r.status = body.status; if (body.status === "ack" && !r.ackAt) r.ackAt = Date.now(); if (["resolved", "closed"].includes(body.status)) r.doneAt = Date.now(); }
+        secLog(`owner panel: email reply on ${t} approved`); savePlans(); return sendJson(res, 200, { ok: true });
       }
       if (op === "report_delete") { if (plans.reports) delete plans.reports[String(body.ticket || "")]; secLog("owner panel: report deleted " + String(body.ticket || "")); savePlans(); return sendJson(res, 200, { ok: true }); }
       if (op === "alerts") { // phone alerts: show setup, create/remove the private topic, send a test

@@ -264,7 +264,13 @@ function drawReports() {
         <div class="rep-text sens">${esc(r.text)}</div>
         <p class="tiny muted">Reply to: ${r.contact ? `<span class="sens">${esc(r.contact)}</span>` : "no contact given (they can read your reply below with their ticket)"}</p>
         ${r.notes.length ? `<div class="notes">${r.notes.map((n) => `<div>${new Date(n.t).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })} · ${esc(n.n)}</div>`).join("")}</div>` : ""}
-        <label class="field"><span>Reply the reporter can see with their ticket</span><textarea rows="2" data-reply>${esc(r.reply)}</textarea></label>
+        ${r.mail ? `<div class="mailbox">
+          <p class="tiny muted">Email from <b class="sens">${esc(r.mail.name ? r.mail.name + " <" + r.mail.from + ">" : r.mail.from)}</b>${r.mail.subject ? " · " + esc(r.mail.subject) : ""}</p>
+          ${(r.thread || []).length > 1 ? `<div class="notes">${r.thread.map((m) => `<div><span class="tiny muted">${new Date(m.t).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })} · ${m.dir === "in" ? "They wrote" : m.auto ? "Automatic acknowledgement" + (m.ok === false ? " (not sent)" : "") : m.pending ? "Your reply (sending…)" : m.ok === false ? "Your reply: NOT SENT, " + esc(m.err || "") : "Your reply (sent)"}</span><div class="sens" style="white-space:pre-wrap">${esc(m.text).slice(0, 1500)}</div></div>`).join("")}</div>` : ""}
+          <label class="field"><span>${r.draft ? "Email reply: Claude's draft. Check it, fix anything marked [CHECK], then send" : "Email reply"}</span><textarea rows="${r.draft ? 9 : 4}" data-mail>${esc(r.draft || "")}</textarea></label>
+          <button class="btn gold sm" data-send>Send email</button> <span class="tiny muted">Goes from privacy@raazdar.app as a reply in their thread. Nothing is sent until you click.</span>
+        </div>` : ""}
+        ${r.mail ? "" : `<label class="field"><span>Reply the reporter can see with their ticket</span><textarea rows="2" data-reply>${esc(r.reply)}</textarea></label>`}
         <label class="field"><span>Private note (only you see it)</span><input data-note autocomplete="off" placeholder="e.g. ID removed, FIR filed at Cyber Cell"></label>
         <div class="row"><div class="seg sm" data-st>${Object.entries(ST).map(([k, v]) => `<button data-s="${k}" class="${k === r.status ? "on" : ""}">${v}</button>`).join("")}</div><button class="btn gold sm" data-save>Save</button><button class="btn danger sm" data-del>Delete</button></div>
       </div></div>`;
@@ -274,9 +280,16 @@ function drawReports() {
     el.querySelector(".rep-h").onclick = () => el.classList.toggle("open");
     el.querySelectorAll("[data-s]").forEach((b) => (b.onclick = () => { st = b.dataset.s; el.querySelectorAll("[data-s]").forEach((x) => x.classList.toggle("on", x === b)); }));
     el.querySelector("[data-save]").onclick = async () => {
-      try { await api("report_update", { ticket: t, status: st, reply: el.querySelector("[data-reply]").value, note: el.querySelector("[data-note]").value }); toast("Saved " + t, "ok"); await loadReports(); refresh(); const n = $(`.rep[data-t="${t}"]`); if (n) n.classList.add("open"); } catch (e) { handle(e); }
+      try { await api("report_update", { ticket: t, status: st, reply: el.querySelector("[data-reply]") ? el.querySelector("[data-reply]").value : undefined, note: el.querySelector("[data-note]").value }); toast("Saved " + t, "ok"); await loadReports(); refresh(); const n = $(`.rep[data-t="${t}"]`); if (n) n.classList.add("open"); } catch (e) { handle(e); }
     };
     el.querySelector("[data-del]").onclick = async () => { if (!(await confirmBox("Delete " + t + "?", "Only delete spam. Keep real reports until resolved (they're removed automatically 180 days after).", "Delete"))) return; try { await api("report_delete", { ticket: t }); loadReports(); refresh(); } catch (e) { handle(e); } };
+    const sendBtn = el.querySelector("[data-send]");
+    if (sendBtn) sendBtn.onclick = async () => {
+      const text = el.querySelector("[data-mail]").value.trim();
+      if (/\[CHECK/i.test(text)) return toast("Fix the parts marked [CHECK] first", "bad");
+      if (!(await confirmBox("Send this email?", "It goes from privacy@raazdar.app to the sender of " + t + " within 2 minutes.", "Send"))) return;
+      try { await api("mail_send", { ticket: t, text, status: st === "new" ? "ack" : st }); toast("Sending " + t, "ok"); await loadReports(); refresh(); const n = $(`.rep[data-t="${t}"]`); if (n) n.classList.add("open"); } catch (e) { handle(e); }
+    };
     const lk = el.querySelector("[data-lk]"); if (lk) lk.onclick = () => { show("safety"); $("#banid").value = lk.dataset.lk; $("#lookup").onclick(); };
   });
 }

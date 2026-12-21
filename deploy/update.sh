@@ -73,6 +73,13 @@ done
 printf '[Unit]\nDescription=Run Raazdar Sentry every minute\n[Timer]\nOnBootSec=1min\nOnUnitActiveSec=1min\nAccuracySec=5s\n[Install]\nWantedBy=timers.target\n' > /etc/systemd/system/raazdar-sentry.timer
 printf '[Unit]\nDescription=Raazdar Sentry daily report (09:00 India time)\n[Timer]\nOnCalendar=*-*-* 03:30:00 UTC\nPersistent=true\n[Install]\nWantedBy=timers.target\n' > /etc/systemd/system/raazdar-sentry-report.timer
 printf '[Unit]\nDescription=Raazdar Sentry weekly summary (Monday 09:30 India time)\n[Timer]\nOnCalendar=Mon *-*-* 04:00:00 UTC\nPersistent=true\n[Install]\nWantedBy=timers.target\n' > /etc/systemd/system/raazdar-sentry-weekly.timer
+# Mail Desk: privacy@ email -> tickets, acknowledgements, Claude drafts the owner approves (see deploy/maildesk.py).
+# It only runs once set up with:  raazdar-maildesk setup
+install -m 700 "$SRC/deploy/maildesk.py" /usr/local/sbin/raazdar-maildesk
+printf '[Unit]\nDescription=Raazdar Mail Desk (privacy mailbox)\nAfter=network-online.target ghostchat.service\nConditionPathExists=/etc/raazdar/mail.conf\n[Service]\nType=oneshot\nExecStart=/usr/local/sbin/raazdar-maildesk run\nNice=5\nTimeoutStartSec=900\n' > /etc/systemd/system/raazdar-maildesk.service
+printf '[Unit]\nDescription=Check the privacy mailbox every 2 minutes\n[Timer]\nOnBootSec=2min\nOnUnitActiveSec=2min\n[Install]\nWantedBy=timers.target\n' > /etc/systemd/system/raazdar-maildesk.timer
+systemctl daemon-reload; systemctl enable --now raazdar-maildesk.timer >/dev/null 2>&1 || true
+if [ -f /etc/raazdar/mail.conf ]; then echo "✅ Mail Desk on (privacy@ email → tickets; replies you approve in Reports)"; else echo "📬 Mail Desk ready: connect privacy@ with  raazdar-maildesk setup"; fi
 systemctl daemon-reload; systemctl enable --now raazdar-sentry.timer raazdar-sentry-report.timer raazdar-sentry-weekly.timer >/dev/null 2>&1 \
   && echo "✅ Sentry on (blocks attackers, watches for tampering, reports daily at 9:00 · raazdar-sentry status / investigate)"
 
