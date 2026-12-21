@@ -45,7 +45,7 @@ MINER = re.compile(r"(xmrig|kinsing|kdevtmpfsi|minerd|cpuminer|xmr-stak|nbminer|
 POOL_PORTS = {3333, 4444, 5555, 6666, 7777, 9999, 14444, 14433, 45700, 45560}
 LEVELS = [3600, 86400, 7 * 86400, 30 * 86400]   # repeat offenders are blocked for longer
 RULES = {  # signal -> (how many, within seconds) before an address is blocked
-    "probe": (3, 600), "severe": (1, 600), "admin": (6, 1800), "ssh": (5, 600), "method": (5, 600)}
+    "probe": (3, 600), "severe": (1, 600), "admin": (6, 1800), "ssh": (5, 3600), "method": (5, 600)}
 os.makedirs(HOME, mode=0o700, exist_ok=True); os.makedirs(os.path.join(HOME, "quarantine"), mode=0o700, exist_ok=True)
 
 
@@ -214,13 +214,15 @@ def ssh_signals():
     cmd = E("RZ_JOURNAL") or f"journalctl -u ssh -u sshd --since @{int(since)} --no-pager -o short-unix -q"
     out = sh(cmd); S["ssh_since"] = NOW
     for line in out.splitlines():
-        m = re.search(r"(Failed password|Invalid user|authentication failure|Connection closed by authenticating user|Disconnected from invalid user|maximum authentication attempts).*?(\d+\.\d+\.\d+\.\d+|[0-9a-f:]{6,})", line)
-        if m: stats("threat:ssh"); hit(m.group(2), "ssh", "SSH: " + m.group(1)); continue
+        m = re.search(r"(Failed password|Failed publickey|Invalid user|authentication failure|Connection closed by authenticating user|Connection closed by invalid user|Disconnected from invalid user|Disconnected from authenticating user|maximum authentication attempts|banner exchange: Connection from|kex_exchange_identification|Unable to negotiate with|Received disconnect from)\D*?((?:\d{1,3}\.){3}\d{1,3}|[0-9a-f]{1,4}(?::[0-9a-f]{0,4}){2,7})", line)
+        if m and (m.group(1) != "Received disconnect from" or "[preauth]" in line):   # a normal logout also says "Received disconnect"
+            stats("threat:ssh"); hit(m.group(2), "ssh", "SSH: " + m.group(1)); continue
         m = re.search(r"Accepted (\w+) for (\S+) from (\S+)", line)
         if m:
-            stats("login")
+            stats("login"); S["trusted"][m.group(3)] = {"until": NOW + 7 * 86400, "why": "logged in to the server"}   # never block whoever can log in
+            via = " via the DigitalOcean web console (probably you)" if re.match(r"(162\.243\.|198\.211\.(9[6-9]|1[01]\d|12[0-7])\.)", m.group(3)) else ""
             event("high" if m.group(1) == "password" else "medium", "Server login",
-                  f"{m.group(2)} logged in to the server from {m.group(3)} ({m.group(1)}). If this wasn't you: change the root password and check ~/.ssh/authorized_keys now.",
+                  f"{m.group(2)} logged in to the server from {m.group(3)}{via} ({m.group(1)}). If this wasn't you: change the root password and check ~/.ssh/authorized_keys now.",
                   key="login" + m.group(3), every=3600)
 
 

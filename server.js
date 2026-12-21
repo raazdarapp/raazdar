@@ -449,9 +449,10 @@ const PROBE_PATH = /(^|\/)(\.env|\.git|\.svn|\.hg|\.aws|\.ssh|\.htaccess|\.htpas
 const PROBE_QS = /(union(\s|\+|%20)+(all(\s|\+|%20)+)?select|<script|%3cscript|\bor(\s|\+|%20)+1=1|'(\s|\+|%20)*or(\s|\+|%20)*'|sleep\(\d|benchmark\(|\$\{jndi:|%24%7bjndi|\/etc\/passwd|%2e%2e%2f|\.\.%2f|base64_decode|eval\()/i;
 const metrics = { req: 0, e4: 0, e5: 0, r429: 0, reg: 0, threats: 0, adminFail: 0 };
 const threatTimes = [];
-function clientIp(req) { // behind Caddy the real address is the first X-Forwarded-For entry (Caddy replaces any the client sends)
+function clientIp(req) { // Our Caddy setup removes visitors' addresses. It adds X-Rz-Sentry-IP only to requests that are attacks
+  // by their address (scanner paths, injection) and to owner-panel requests, and removes it from all others.
   const ra = String(req.socket.remoteAddress || ""), proxied = /^(127\.|::1$|::ffff:127\.)/.test(ra);
-  const x = proxied ? String(req.headers["x-forwarded-for"] || "").split(",")[0].trim() : ra.replace(/^::ffff:/, "");
+  const x = proxied ? String(req.headers["x-rz-sentry-ip"] || String(req.headers["x-forwarded-for"] || "").split(",")[0]).trim() : ra.replace(/^::ffff:/, "");
   return /^[0-9a-f.:]{3,45}$/i.test(x) && !/^(127\.|::1$)/.test(x) ? x : "";
 }
 function secAppend(file, line) { try { fs.mkdirSync(SECLOG_DIR, { recursive: true, mode: 0o700 }); fs.appendFileSync(path.join(SECLOG_DIR, file), line + "\n", { mode: 0o600 }); } catch {} }
@@ -900,7 +901,7 @@ const server = http.createServer(async (req, res) => {
           if (now - adminLock.t > 15 * 60e3) { adminLock.t = now; adminLock.n = 0; }
           if (++adminLock.n >= 8) { adminLock.until = now + 15 * 60e3; alert("Owner panel locked", "Wrong 6-digit codes with the right admin key. The panel is locked for 15 minutes. If this wasn't you, change the admin key now.", { prio: 5, tag: "warning", key: "lock", every: 15 * 60e3 }); }
           threat(req, "owner panel wrong 6-digit code");
-          secLog("owner panel: right key but wrong 6-digit code from " + String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "?").split(",")[0].trim()); return sendJson(res, 401, { error: tsec && !req.headers["x-admin-otp"] ? "otp" : "Wrong 6-digit code" }); }
+          secLog("owner panel: right key but wrong 6-digit code from " + (clientIp(req) || "a hidden address")); return sendJson(res, 401, { error: tsec && !req.headers["x-admin-otp"] ? "otp" : "Wrong 6-digit code" }); }
         const t = randomId().replace(/[+/=]/g, ""); adminSessions.set(t, { exp: now + ADMIN_IDLE, born: now }); secLog("owner panel: signed in" + (tsec ? " (two-step)" : "") + " from " + (clientIp(req) || "?")); trustIp(req); alert("Owner panel sign-in", "Someone signed in to the owner panel" + (tsec ? " with the key and the 6-digit code" : " with the admin key") + ". If this wasn't you, change the admin key now.", { tag: "key" });
         return sendJson(res, 200, { session: t, twoStep: !!tsec, idleMin: ADMIN_IDLE / 60e3 });
       } else if (keyOk && !tsec) authed = true; // scripts may still use the key directly while two-step login is off
@@ -911,7 +912,7 @@ const server = http.createServer(async (req, res) => {
         if (now - adminLock.t > 15 * 60e3) { adminLock.t = now; adminLock.n = 0; }
         if (++adminLock.n >= 8) { adminLock.until = now + 15 * 60e3; alert("Owner panel locked", "8 wrong admin keys in 15 minutes. The panel is locked for 15 minutes. If this wasn't you, change the admin key.", { prio: 4, tag: "warning", key: "lock", every: 15 * 60e3 }); }
         // a failed owner-panel login is an attack on us, not a user: record where it came from
-        secLog("owner panel: wrong key from " + String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "?").split(",")[0].trim() + (adminLock.until > now ? " (panel locked 15 min)" : ""));
+        secLog("owner panel: wrong key from " + (clientIp(req) || "a hidden address") + (adminLock.until > now ? " (panel locked 15 min)" : ""));
         return sendJson(res, 401, { error: "Wrong admin key" });
       }
       const body = await readBody(req, 4096);

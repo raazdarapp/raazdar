@@ -74,6 +74,8 @@ jobs:
           sleep 3
           PORT=4006 METRICS_WAIT=62 python security/feature_attack_signals.py | tee as.txt
           if grep -q "^FAIL" as.txt; then echo "::error::Attack-signal regression"; exit 1; fi
+      - name: Caddy passes addresses only for attacks and the owner panel (real Caddy)
+        run: bash security/feature_caddy_rule.sh
       - name: Fuzz the server (hostile and random messages)
         run: |
           python security/fuzz_server.py 3999 4000 | tee fuzz.txt

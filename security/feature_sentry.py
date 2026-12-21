@@ -75,6 +75,14 @@ rep(any("tampered" in x["title"] for x in alerts()), "tampering -> critical aler
 open(f"{tmpd}/.x", "wb").write(b"\x7fELF" + os.urandom(4000)); run(NOW2 + 9 * 3600)
 rep(not os.path.exists(f"{tmpd}/.x"), "program dropped in /tmp is quarantined")
 
+# the owner's own SSH sessions: logouts never count, and an address that logged in is never blocked
+open(f"{T}/journal", "w").write("".join("Dec 21 sshd[9]: Received disconnect from 77.111.0.5 port 4000:11: disconnected by user\n" for _ in range(9))
+    + "Dec 21 sshd[9]: Accepted publickey for root from 77.111.0.6 port 1 ssh2\n" + "".join("Dec 21 sshd[9]: Connection closed by authenticating user root 77.111.0.6 port 2 [preauth]\n" for _ in range(9)))
+run(NOW2 + 9 * 3600 - 30); b = state()["bans"]
+rep("77.111.0.5" not in b, "normal SSH logouts are not counted as attacks")
+rep("77.111.0.6" not in b, "an address that logged in successfully is never blocked (your own console)")
+open(f"{T}/journal", "w").write("")
+
 # manual controls
 r = run(NOW2 + 9 * 3600, "unban", "45.155.205.10"); rep("45.155.205.10" not in state()["bans"], "unban works", r.stdout.strip())
 r = run(NOW2 + 9 * 3600, "trust", "45.155.205.77"); threats([("45.155.205.77", "injection probe")] * 3); run(NOW2 + 9 * 3600 + 60)

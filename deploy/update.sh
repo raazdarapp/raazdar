@@ -86,6 +86,20 @@ if command -v caddy >/dev/null; then
   if [ -n "$CV" ] && [ "$(printf '%s\n' 2.10 "$CV" | sort -V | head -1)" = "2.10" ]; then echo "✅ Post-quantum HTTPS on (Caddy $CV)"
   else echo "⚠️  Caddy ${CV:-?} is older than 2.10, so HTTPS isn't post-quantum yet. Fix: apt-get update && apt-get install -y caddy && systemctl restart caddy"; fi
 fi
+
+# Sentry address rule for Caddy (see deploy/caddy-sentry.py): attack requests and owner-panel requests carry the
+# sender's address; everyone else's stays removed. Checked by Caddy itself before use; the old setup comes back if not valid.
+if [ -f /etc/caddy/Caddyfile ] && ! grep -q "rzsentry" /etc/caddy/Caddyfile; then
+  cp -a /etc/caddy/Caddyfile /etc/caddy/Caddyfile.before-sentry
+  python3 "$SRC/deploy/caddy-sentry.py" /etc/caddy/Caddyfile >/dev/null
+  if ! grep -q "rzsentry" /etc/caddy/Caddyfile; then echo "ℹ️  Caddy setup is custom, so the Sentry address rule wasn't added (SSH and server protection still work)"
+  elif caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 && systemctl reload caddy; then
+    echo "✅ Sentry can now see who attacks the website (only attackers' and owner-panel addresses; users' stay hidden)"
+  else
+    cp -a /etc/caddy/Caddyfile.before-sentry /etc/caddy/Caddyfile; systemctl reload caddy 2>/dev/null || true
+    echo "⚠️  Couldn't add the Sentry address rule to Caddy (old setup kept, site unaffected). Send this screen to your developer."
+  fi
+fi
 if systemctl is-active --quiet ghostchat; then
   echo "✅ Raazdar updated: v$(grep -oE 'APP_VER = "Raazdar [0-9.]+' $APP/public/app.js | grep -oE '[0-9.]+$')"
   sleep 1
