@@ -247,6 +247,23 @@ $("#seclogs").onclick = async () => {
 let REPS = [], RF = "open";
 const DAY = 864e5, ST = { new: "New", ack: "Acknowledged", resolved: "Resolved", closed: "Closed" };
 $$("#rfilter button").forEach((b) => (b.onclick = () => { RF = b.dataset.f; $$("#rfilter button").forEach((x) => x.classList.toggle("on", x === b)); drawReports(); }));
+function exportReports() {
+  const open = REPS.filter((r) => !["resolved", "closed"].includes(r.status)).sort((a, b) => a.t - b.t);
+  if (!open.length) return toast("No open reports", "ok");
+  const who = new Map(), tag = (r) => { const k = ((r.mail && r.mail.from) || r.contact || "").toLowerCase().trim(); if (!k) return "Reporter (no contact)"; if (!who.has(k)) who.set(k, who.size + 1); return "Reporter " + who.get(k); };
+  const strip = (x) => String(x || "").replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, "[email]").replace(/\+?\d[\d\s-]{8,}\d/g, "[number]");
+  const out = ["Raazdar open reports, exported " + new Date().toLocaleString("en-IN") + " · " + open.length + " reports", "Contacts removed. Same Reporter number = same sender.", ""];
+  for (const r of open) {
+    out.push("=".repeat(70), `${r.ticket} · ${r.catName} · ${new Date(r.t).toLocaleString("en-IN")} · ${r.mail ? "email" : r.src === "app" ? "app" : "website"} · ${tag(r)} · status ${ST[r.status]}`);
+    if (r.mail && r.mail.subject) out.push("Subject: " + strip(r.mail.subject));
+    out.push("", strip(r.text));
+    for (const m of (r.thread || []).slice(1)) if (m.dir === "in") out.push("", "--- follow-up " + new Date(m.t).toLocaleString("en-IN") + " ---", strip(m.text));
+    out.push("");
+  }
+  download(new Blob([out.join("\n")], { type: "text/plain" }), "raazdar-open-reports-" + new Date().toISOString().slice(0, 10) + ".txt");
+  toast("Downloaded " + open.length + " reports", "ok");
+}
+if ($("#rexport")) $("#rexport").onclick = exportReports;
 async function loadReports() { try { REPS = (await api("reports")).reports || []; drawReports(); } catch (e) { handle(e); } }
 function drawReports() {
   const open = REPS.filter((r) => !["resolved", "closed"].includes(r.status)), now = Date.now();
