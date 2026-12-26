@@ -29,7 +29,7 @@ Commands:  raazdar-sentry               run the checks (the timer does this ever
            raazdar-sentry accept        accept the current SSH keys, users, ports and settings as normal
            raazdar-sentry baseline-app  record the installed Raazdar files as the verified release (update.sh)
 """
-import hashlib, ipaddress, json, os, re, shutil, subprocess, sys, time, urllib.request
+import calendar, hashlib, ipaddress, json, os, re, shutil, subprocess, sys, time, urllib.request
 from collections import Counter, defaultdict
 
 E = os.environ.get
@@ -257,13 +257,38 @@ def rdx(p): # a test file given by full path (RZ_UFW, RZ_SSHT, RZ_SS, RZ_CONNS)
     except Exception: return ""
 
 
+CONSOLE = []   # DigitalOcean web-console keys seen in this run
+
+
+def console_key(line):
+    """A temporary key that DigitalOcean's web console (droplet-agent, "DOTTY") adds while you use the console:
+    '<type> <key> {"os_user":..,"actor_email":..,"expire_at":"RFC3339"}-dotty_ssh'. Only accepted when its expiry is
+    within 2 days (console keys live minutes); anything else counts as a normal key, so a fake label buys nothing."""
+    m = re.match(r'^\s*\S+\s+(\S+)\s+(\{.*\})-dotty_ssh\s*$', line)
+    if not m: return None
+    try:
+        info = json.loads(m.group(2)); exp = info["expire_at"]
+        t = calendar.timegm(time.strptime(exp[:19], "%Y-%m-%dT%H:%M:%S"))
+        tz = re.search(r"([+-])(\d\d):(\d\d)$", exp)
+        if tz: t -= (1 if tz.group(1) == "+" else -1) * (int(tz.group(2)) * 3600 + int(tz.group(3)) * 60)
+    except Exception: return None
+    if t - NOW > 2 * 86400: return None
+    return {"fp": m.group(1)[-16:], "who": str(info.get("actor_email") or "?")[:80], "exp": t}
+
+
 def snapshot():
     keys = {}
     for line in rd("/etc/passwd").splitlines():
         f = line.split(":")
         if len(f) < 7: continue
         ak = rd(f[5] + "/.ssh/authorized_keys")
-        if ak.strip(): keys[f[0]] = sorted(" ".join(l.split()[:2])[-40:] for l in ak.splitlines() if l.strip() and not l.startswith("#"))
+        mine = []
+        for l in ak.splitlines():
+            if not l.strip() or l.lstrip().startswith("#"): continue
+            c = console_key(l)
+            if c: CONSOLE.append(dict(c, user=f[0])); continue
+            mine.append(" ".join(l.split()[:2])[-40:])
+        if mine: keys[f[0]] = sorted(mine)
     users = sorted(l.split(":")[0] for l in rd("/etc/passwd").splitlines() if l.count(":") >= 6 and not re.search(r"(nologin|false|sync|halt|shutdown)$", l))
     uid0 = sorted(l.split(":")[0] for l in rd("/etc/passwd").splitlines() if l.count(":") >= 6 and l.split(":")[2] == "0")
     sudo = sorted(rd("/etc/group").split("\nsudo:")[-1].split("\n")[0].split(":")[-1].split(",")) if "\nsudo:" in rd("/etc/group") else []
@@ -284,7 +309,15 @@ def snapshot():
 
 
 def system_checks():
-    snap = snapshot(); base = S.get("baseline")
+    CONSOLE.clear(); snap = snapshot(); base = S.get("baseline")
+    seen = S.setdefault("console", {})
+    for c in CONSOLE:   # DigitalOcean web console: note who opened it, once per key; warn if a key outlives its expiry
+        if c["fp"] not in seen:
+            seen[c["fp"]] = NOW
+            event("info", "Web console opened", f"DigitalOcean web console login as {c['user']} by {c['who']} (temporary key, expires by itself).", key="console" + c["fp"])
+        if NOW > c["exp"] + 900:
+            event("critical", "Web-console key did not expire", f"A DigitalOcean console key for {c['user']} ({c['who']}) is still there after its expiry. DigitalOcean normally removes it. Check /{'root' if c['user'] == 'root' else 'home/' + c['user']}/.ssh/authorized_keys.", key="consolex" + c["fp"], every=6 * 3600)
+    S["console"] = {k: v for k, v in seen.items() if NOW - v < 7 * 86400}
     if not base: S["baseline"] = snap; return
     labels = {"keys": "SSH keys that can log in", "users": "accounts that can log in", "uid0": "accounts with full (root) power",
               "sudo": "admin (sudo) accounts", "ports": "services listening on the network", "cron": "scheduled jobs (cron.d)",
@@ -295,13 +328,16 @@ def system_checks():
         if a == b: continue
         if isinstance(a, list) and isinstance(b, list):
             new, gone = [x for x in b if x not in a], [x for x in a if x not in b]
-            if not new and not gone: continue
+            if k == "ports": gone = []   # a service stopping (e.g. Raazdar restarting for an update) isn't an attack
+            if not new and not gone: S.setdefault("chgsig", {}).pop(k, None); continue
             d = ("New: " + ", ".join(map(str, new))[:200] if new else "") + (" Removed: " + ", ".join(map(str, gone))[:120] if gone else "")
         elif isinstance(a, dict):
             d = "Changed for: " + ", ".join(sorted(u for u in set(a) | set(b) if a.get(u) != b.get(u)))
         else: d = "Changed."
-        event(sev[k], f"Server change: {label}", d + " If you did this, run: raazdar-sentry accept", key="chg" + k, every=6 * 3600)
-        if k == "ports" and not [x for x in b if x not in a]: base[k] = b   # a service stopping isn't an attack
+        sig = S.setdefault("chgsig", {}); last = sig.get(k)
+        if last and last[0] == d and NOW - last[1] < 6 * 3600: continue   # same change already reported: no alert every minute
+        sig[k] = [d, NOW]
+        event(sev[k], f"Server change: {label}", d + " If you did this, run: raazdar-sentry accept", key="chg" + k + hashlib.sha256(d.encode()).hexdigest()[:8], every=6 * 3600)
     # firewall must be on
     if E("RZ_UFW") or shutil.which("ufw"):
         st = rdx(E("RZ_UFW")) if E("RZ_UFW") else sh("ufw status")
@@ -603,7 +639,7 @@ def main():
     if cmd == "trust":
         S["trusted"][a[1]] = {"until": 0, "why": "trusted by hand"}; S["bans"].pop(a[1], None); fw_ready(); fw_del(a[1]); save(); write_status(); print(f"✅ {a[1]} will never be blocked"); return
     if cmd == "untrust": S["trusted"].pop(a[1], None); save(); print(f"✅ {a[1]} no longer trusted"); return
-    if cmd == "accept": S["baseline"] = snapshot(); save(); print("✅ Current SSH keys, accounts, services and scheduled jobs accepted as normal"); return
+    if cmd == "accept": CONSOLE.clear(); S["baseline"] = snapshot(); S["chgsig"] = {}; save(); print("✅ Current SSH keys, accounts, services and scheduled jobs accepted as normal"); return
     if cmd == "investigate": investigate(); return
     if cmd == "status":
         write_status(); st = jload(os.path.join(STATE, "sentry.json"), {}); print(json.dumps({k: st.get(k) for k in ("ok", "blockedNow", "attacks24h", "logins24h", "risk")}, indent=1))
