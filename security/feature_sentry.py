@@ -102,7 +102,9 @@ open(ak, "a").write("# Added and Managed by DigitalOcean Droplet Agent\n" + 'ssh
 run(TN + 60); new = [a["title"] for a in alerts()[n0:]]
 rep(not any("SSH keys" in t for t in new), "DigitalOcean web-console key -> no 'SSH keys changed' alert", new)
 rep(any(e["title"] == "Web console opened" and "owner@example.com" in e["detail"] for e in state()["events"]), "who opened the web console is noted in the log")
-run(TN + 1800); rep(any("did not expire" in a["title"] for a in alerts()[n0:]), "a console key still there after its expiry -> critical alert")
+run(TN + 1800); run(TN + 1860)
+rep("CONSOLEKEY1" not in open(ak).read() and "OWNERKEY" in open(ak).read() and "Droplet Agent" not in open(ak).read(), "an expired console key left behind is removed (your own key stays)")
+rep(sum("web-console key" in a["title"] for a in alerts()[n0:]) == 1 and not any("SSH keys" in a["title"] for a in alerts()[n0:]), "...with one note, not an alert every few minutes", [a["title"] for a in alerts()[n0:]])
 open(ak, "w").write(keep + 'ssh-ed25519 AAAAC3NzaFAKECONSOLE {"os_user":"root","actor_email":"x","expire_at":"2030-01-01T00:00:00Z"}-dotty_ssh\n')
 n1 = len(alerts()); run(TN + 1900); rep(any("SSH keys" in a["title"] for a in alerts()[n1:]), "a fake 'console' key with a far-off expiry still counts as a new key")
 n2 = len(alerts()); run(TN + 1960); run(TN + 2020)

@@ -276,6 +276,26 @@ def console_key(line):
     return {"fp": m.group(1)[-16:], "who": str(info.get("actor_email") or "?")[:80], "exp": t}
 
 
+def drop_key_line(home, line):
+    """Remove one exact line (and the DigitalOcean comment right above it) from an authorized_keys file, keeping owner and mode."""
+    p = ROOT + home + "/.ssh/authorized_keys"
+    try:
+        st = os.stat(p); lines = open(p).read().split("\n"); out = []
+        for l in lines:
+            if l == line:
+                if out and out[-1].startswith("# Added and Managed by DigitalOcean"): out.pop()
+                continue
+            out.append(l)
+        if len(out) == len(lines): return False
+        tmp = p + ".sentry"
+        with open(tmp, "w") as f: f.write("\n".join(out))
+        os.chmod(tmp, st.st_mode & 0o777)
+        try: os.chown(tmp, st.st_uid, st.st_gid)
+        except PermissionError: pass
+        os.replace(tmp, p); return True
+    except Exception: return False
+
+
 def snapshot():
     keys = {}
     for line in rd("/etc/passwd").splitlines():
@@ -286,7 +306,7 @@ def snapshot():
         for l in ak.splitlines():
             if not l.strip() or l.lstrip().startswith("#"): continue
             c = console_key(l)
-            if c: CONSOLE.append(dict(c, user=f[0])); continue
+            if c: CONSOLE.append(dict(c, user=f[0], home=f[5], line=l)); continue
             mine.append(" ".join(l.split()[:2])[-40:])
         if mine: keys[f[0]] = sorted(mine)
     users = sorted(l.split(":")[0] for l in rd("/etc/passwd").splitlines() if l.count(":") >= 6 and not re.search(r"(nologin|false|sync|halt|shutdown)$", l))
@@ -315,8 +335,15 @@ def system_checks():
         if c["fp"] not in seen:
             seen[c["fp"]] = NOW
             event("info", "Web console opened", f"DigitalOcean web console login as {c['user']} by {c['who']} (temporary key, expires by itself).", key="console" + c["fp"])
-        if NOW > c["exp"] + 900:
-            event("critical", "Web-console key did not expire", f"A DigitalOcean console key for {c['user']} ({c['who']}) is still there after its expiry. DigitalOcean normally removes it. Check /{'root' if c['user'] == 'root' else 'home/' + c['user']}/.ssh/authorized_keys.", key="consolex" + c["fp"], every=6 * 3600)
+        if NOW > c["exp"] + 600:   # DigitalOcean's agent forgets keys it added before it restarted: remove the leftover ourselves
+            ok = drop_key_line(c["home"], c["line"])
+            if c["fp"] not in S.setdefault("consolegone", {}):
+                S["consolegone"][c["fp"]] = NOW
+                event("medium", "Expired web-console key removed" if ok else "Expired web-console key: please remove",
+                      f"A DigitalOcean web-console key for {c['user']} ({c['who']}) was left behind after it expired. "
+                      + ("Sentry removed it; the console still works (it adds a fresh key each time)." if ok else f"Sentry couldn't remove it: delete the line ending in dotty_ssh from {c['home']}/.ssh/authorized_keys."),
+                      key="consolex" + c["fp"], every=86400)
+    S["consolegone"] = {k: v for k, v in S.get("consolegone", {}).items() if NOW - v < 7 * 86400}
     S["console"] = {k: v for k, v in seen.items() if NOW - v < 7 * 86400}
     if not base: S["baseline"] = snap; return
     labels = {"keys": "SSH keys that can log in", "users": "accounts that can log in", "uid0": "accounts with full (root) power",
