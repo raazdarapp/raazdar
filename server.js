@@ -1014,7 +1014,7 @@ const server = http.createServer(async (req, res) => {
         secLog("owner panel: wrong key from " + (clientIp(req) || "a hidden address") + (adminLock.until > now ? " (panel locked 15 min)" : ""));
         return sendJson(res, 401, { error: "Wrong admin key" });
       }
-      const body = await readBody(req, 4096);
+      const body = await readBody(req, 64 * 1024); // signed-in owner only; an email reply can be several KB
       const op = op0;
       if (op === "logout") { adminSessions.delete(tok); return sendJson(res, 200, { ok: true }); }
       if (op === "history") return sendJson(res, 200, { points: adminHistory });
@@ -1035,7 +1035,7 @@ const server = http.createServer(async (req, res) => {
       if (op === "mail_send") { // the owner approved a reply: the Mail Desk agent sends it from the privacy address
         const t = String(body.ticket || ""), r = plans.reports && Object.hasOwn(plans.reports, t) ? plans.reports[t] : null;
         if (!r || !r.mail) return sendJson(res, 404, { error: "That ticket didn't come by email" });
-        const text = String(body.text || "").replace(/\r/g, "").trim().slice(0, 8000); if (text.length < 5) return sendJson(res, 400, { error: "Write the reply first" });
+        const text = String(body.text || "").replace(/\r/g, "").trim().slice(0, 16000); if (text.length < 5) return sendJson(res, 400, { error: "Write the reply first" });
         const id = crypto.randomBytes(6).toString("hex"), subj = r.mail.subject.replace(TICKET_RE, "").replace(/^\s*(re|fwd?):\s*/i, "").trim();
         mdWrite("out", `${t}-${id}.json`, { ticket: t, id, to: r.mail.from, subject: `Re: ${subj || "your message"} [${t}]`, text, inReplyTo: r.mail.last || "", refs: (r.mail.ids || []).slice(-10) });
         r.thread = r.thread || []; r.thread.push({ t: Date.now(), dir: "out", id, text, pending: true }); r.draft = "";

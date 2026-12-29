@@ -264,6 +264,47 @@ function exportReports() {
   toast("Downloaded " + open.length + " reports", "ok");
 }
 if ($("#rexport")) $("#rexport").onclick = exportReports;
+// Send many approved replies at once: a file of {kind:"raazdar-replies", replies:[{ticket, text, also:[tickets]}], resolve:[tickets]}.
+// Every email is shown first; nothing goes out until the owner taps Send all. Each goes through the same mail_send as the
+// per-ticket Send button (Mail Desk sends it in the reporter's own thread), and the listed extra tickets are marked resolved.
+async function importReplies(file) {
+  const box = $("#rimportbox");
+  let d = null; try { d = JSON.parse(await file.text()); } catch {}
+  if (!d || d.kind !== "raazdar-replies" || !Array.isArray(d.replies)) return toast("That isn't a replies file", "bad");
+  try { REPS = (await api("reports")).reports || []; } catch (e) { return handle(e); }
+  const known = new Map(REPS.map((r) => [r.ticket, r])), send = [], skip = [];
+  for (const x of d.replies) {
+    const r = known.get(String(x && x.ticket)), text = String((x && x.text) || "").trim();
+    if (!r) skip.push(`${x && x.ticket}: no such ticket`);
+    else if (!r.mail) skip.push(`${r.ticket}: didn't come by email`);
+    else if (text.length < 5 || /\[(CHECK|OWNER)/i.test(text)) skip.push(`${r.ticket}: reply not finished`);
+    else if ((r.thread || []).some((m) => m.dir === "out" && !m.auto && m.text === text)) skip.push(`${r.ticket}: already sent`);
+    else send.push({ ticket: r.ticket, text, to: r.mail.from || "" });
+  }
+  const extra = [...new Set([...d.replies.flatMap((x) => (Array.isArray(x && x.also) ? x.also : [])), ...(Array.isArray(d.resolve) ? d.resolve : [])].map(String))]
+    .filter((t) => known.has(t) && !["resolved", "closed"].includes(known.get(t).status));
+  box.classList.remove("hidden");
+  box.innerHTML = `<div class="card"><h3>${send.length} email${send.length === 1 ? "" : "s"} ready to send</h3>
+    <p class="tiny muted">Each goes from privacy@raazdar.app to the person who wrote that ticket, in their own email thread, within 2 minutes. That ticket is marked resolved${extra.length ? `, and ${extra.length} other ticket${extra.length === 1 ? "" : "s"} they cover will be marked resolved too` : ""}.</p>
+    ${skip.length ? `<p class="tiny err">Skipped: ${esc(skip.join(" · "))}</p>` : ""}
+    ${send.map((x) => `<details class="imp"><summary><b>${esc(x.ticket)}</b> → ${esc(x.to)} · ${esc(x.text.split("\n").filter(Boolean)[1] || "").slice(0, 90)}…</summary><pre style="white-space:pre-wrap">${esc(x.text)}</pre></details>`).join("")}
+    <div class="row"><button class="btn gold" id="imp-go" ${send.length ? "" : "disabled"}>Send all ${send.length}</button><button class="btn ghost" id="imp-no">Cancel</button></div>
+    <p class="tiny" id="imp-st"></p></div>`;
+  $("#imp-no").onclick = () => { box.classList.add("hidden"); box.innerHTML = ""; };
+  $("#imp-go").onclick = async () => {
+    if (!(await confirmBox(`Send ${send.length} emails?`, "They go from privacy@raazdar.app within 2 minutes. This can't be undone.", "Send all"))) return;
+    $("#imp-go").disabled = true; $("#imp-no").disabled = true;
+    let ok = 0, fail = [];
+    for (const x of send) {
+      $("#imp-st").textContent = `Sending ${ok + fail.length + 1} of ${send.length}…`;
+      try { await api("mail_send", { ticket: x.ticket, text: x.text, status: "resolved" }); ok++; } catch (e) { if (e.status === 401) return handle(e); fail.push(x.ticket); }
+    }
+    let done = 0; for (const t of extra) { try { await api("report_update", { ticket: t, status: "resolved" }); done++; } catch {} }
+    $("#imp-st").textContent = `Sent ${ok} of ${send.length}. ${done} other tickets marked resolved.` + (fail.length ? ` Not sent: ${fail.join(", ")} (try those again).` : "");
+    toast(`Sent ${ok} emails`, fail.length ? "bad" : "ok"); await loadReports();
+  };
+}
+if ($("#rimport")) { $("#rimport").onclick = () => $("#rimportf").click(); $("#rimportf").onchange = (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) importReplies(f); }; }
 async function loadReports() { try { REPS = (await api("reports")).reports || []; drawReports(); } catch (e) { handle(e); } }
 function drawReports() {
   const open = REPS.filter((r) => !["resolved", "closed"].includes(r.status)), now = Date.now();
