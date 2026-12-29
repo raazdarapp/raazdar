@@ -153,6 +153,14 @@ def fw_del(ip):
     fw(["delete", "element", "inet", "raazdar_sentry", "ban6" if ":" in ip else "ban4", "{", ip, "}"])
 
 
+def ssh_passwords_on():
+    cfg = rdx(E("RZ_SSHT")) if E("RZ_SSHT") else sh("sshd -T 2>/dev/null")
+    return not cfg or bool(re.search(r"^passwordauthentication yes", cfg, re.M))   # unknown counts as on (be careful)
+
+
+HANDLED = ("Blocked an attacker", "Expired web-console key removed", "Web-console key did not expire", "Web console opened")
+
+
 def ban(ip, reason, hours=None):
     if protected(ip): return False
     b = S["bans"].get(ip, {"level": -1, "count": 0, "first": NOW})
@@ -163,9 +171,12 @@ def ban(ip, reason, hours=None):
     S["bans"][ip] = b
     fw_add(ip, secs)
     human = f"{secs // 86400} days" if secs >= 86400 else f"{secs // 3600} hour" + ("s" if secs >= 7200 else "")
-    sev = "medium" if lvl == 0 else "high"
+    ssh_bot = reason.startswith("trying to break into the server (SSH)") and not ssh_passwords_on()
+    sev = "medium" if lvl == 0 or ssh_bot else "high"
+    # SSH password-guessing bots can't get in (password login is off): block them quietly, at most one phone note every 6 hours
     event(sev, "Blocked an attacker", f"{ip} blocked for {human}: {reason}. Repeat offence #{b['count']}." +
-          ("" if lvl else " If this was you: raazdar-sentry unban " + ip), key="ban", every=1800 if lvl == 0 else 0)
+          ("" if lvl else " If this was you: raazdar-sentry unban " + ip), key="banssh" if ssh_bot else "ban",
+          every=6 * 3600 if ssh_bot else 1800 if lvl == 0 else 0)
     return True
 
 
@@ -540,18 +551,20 @@ def report(weekly=False):
     active = sum(1 for b in S["bans"].values() if b["until"] > NOW)
     vulns = vuln_check() if not E("RZ_NOVULN") else S.get("vulns", {}).get("findings", [])
     attacks = sum(v for k, v in tot.items() if k.startswith("threat:"))
-    crit = sum(1 for e in evs if e["sev"] == "critical"); high = sum(1 for e in evs if e["sev"] == "high")
+    need = [e for e in evs if e["title"] not in HANDLED]   # blocked attackers etc. were handled automatically: they don't raise the risk
+    crit = sum(1 for e in need if e["sev"] == "critical"); high = sum(1 for e in need if e["sev"] == "high")
     risk = "RED" if crit else "AMBER" if high or any(v[0] == "high" for v in vulns) else "GREEN"
     L = [f"{'Weekly CISO summary' if weekly else 'Daily SOC report'} · {ts()} · Risk: {risk}", ""]
     L.append(f"Attack attempts: {attacks} · addresses blocked: {len(bans)} (now blocked: {active}) · server logins: {tot.get('login', 0)}")
+    L.append(f"Protection: SSH password login {'ON (fix this)' if ssh_passwords_on() else 'off (key-only, so password guessing cannot work)'} · attackers are blocked automatically")
     L.append(f"Traffic: {tot.get('m:req', 0)} requests · {tot.get('m:reg', 0)} new IDs · {tot.get('m:e5', 0)} server errors · {tot.get('m:r429', 0)} rate-limited")
     kinds = Counter({k[7:]: v for k, v in tot.items() if k.startswith("threat:")})
     if kinds: L.append("What attackers tried: " + ", ".join(f"{k} ×{v}" for k, v in kinds.most_common(6)))
     if bans:
         top = sorted(bans.items(), key=lambda x: -x[1]["count"])[:6]
         L.append("Blocked: " + "; ".join(f"{ip} ({b['reason'].split(' (')[0]}, {b['count']}×)" for ip, b in top))
-    imp = [e for e in evs if e["sev"] in ("critical", "high")][:6]
-    L.append(""); L.append("Incidents: " + ("none" if not imp else ""))
+    imp = [e for e in need if e["sev"] in ("critical", "high")][:6]
+    L.append(""); L.append("Incidents needing you: " + ("none" if not imp else ""))
     for e in imp: L.append(f"  [{e['sev'].upper()}] {ts(e['t'])} {e['title']}: {e['detail'][:160]}")
     L.append(""); L.append("Vulnerabilities: " + ("none found" if not vulns else ""))
     for sev, what, fix in vulns: L.append(f"  [{sev.upper()}] {what}. Fix: {fix}")
@@ -578,7 +591,7 @@ def ai_review(text):
     key = rd("/etc/raazdar/ai.key").strip()
     if not key.startswith("sk-ant-"): return ""
     body = {"model": E("RZ_AI_MODEL", "claude-sonnet-5-5"), "max_tokens": 600,
-            "system": "You are the security operations analyst for Raazdar, an end-to-end encrypted messenger run by a one-person company on one small Ubuntu server. You read the daily security report and write, in plain English for a non-technical owner: 1) what actually matters today (or 'nothing needs you today'), 2) up to 3 concrete actions with exact commands if needed, 3) anything that looks like a targeted attack rather than background internet noise. Be calm and specific. Under 150 words. Never invent facts not in the report.",
+            "system": "You are the security operations analyst for Raazdar, an end-to-end encrypted messenger run by a one-person company on one small Ubuntu server. You read the daily security report and write, in plain English for a non-technical owner: 1) what actually matters today (or 'nothing needs you today'), 2) up to 3 concrete actions with exact commands if needed, 3) anything that looks like a targeted attack rather than background internet noise. Be calm and specific. Blocked attackers were already handled automatically; the risk level counts only what needs the owner. Under 150 words. Never invent facts not in the report, and don't ask the owner to check things the report already states.",
             "messages": [{"role": "user", "content": text}]}
     try:
         r = urllib.request.Request("https://api.anthropic.com/v1/messages", data=json.dumps(body).encode(), method="POST",

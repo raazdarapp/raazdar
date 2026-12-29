@@ -115,5 +115,18 @@ run(TN + 2100, "accept"); n3 = len(alerts())
 open(f"{T}/ss", "w").write('tcp LISTEN 0 511 0.0.0.0:443 0.0.0.0:* users:(("caddy",pid=1,fd=3))\n'); run(TN + 2160)
 open(f"{T}/ss", "w").write('tcp LISTEN 0 511 0.0.0.0:443 0.0.0.0:* users:(("caddy",pid=1,fd=3))\ntcp LISTEN 0 511 127.0.0.1:3000 0.0.0.0:* users:(("node",pid=9,fd=3))\n'); run(TN + 2220)
 rep(not any("listening" in a["title"] for a in alerts()[n3:]), "Raazdar restarting (port 3000 gone, then back) -> no alert", [a["title"] for a in alerts()[n3:]])
+
+# 29 Dec: SSH bots shouldn't page the owner or turn the daily report RED
+open(f"{T}/sshd", "w").write("passwordauthentication no\npermitrootlogin without-password\n")
+TB = TN + 3 * 86400; n4 = len(alerts())
+for i, ipx in enumerate(["185.220.101.61", "185.220.101.61"]):
+    if i: run(TB + 7200 * i, "unban", ipx)
+    open(f"{T}/journal", "w").write("".join(f"Dec 29 sshd[1]: Connection closed by authenticating user root {ipx} port 22 [preauth]\n" for _ in range(5)))
+    run(TB + 7200 * i + 60)
+evs = [e for e in state()["events"] if e["title"] == "Blocked an attacker" and "185.220.101.61" in e["detail"]]
+rep(evs and all(e["sev"] == "medium" for e in evs), "SSH bot blocks are logged quietly (medium), even repeat offences", [e["sev"] for e in evs])
+rep(sum("Blocked" in a["title"] for a in alerts()[n4:]) <= 1, "...at most one phone note per 6 hours for SSH bots")
+open(f"{T}/journal", "w").write("")
+r = run(TB + 30 * 86400, "report"); rep("SSH password login off" in r.stdout and "Risk: GREEN" in r.stdout, "a quiet day with only blocked bots reports GREEN and says password login is off", r.stdout[:200].replace("\n", " | "))
 print("ERRORS", state().get("errors")); shutil.rmtree(T)
 print(f"{sum(R)}/{len(R)} passed"); sys.exit(0 if all(R) else 1)
