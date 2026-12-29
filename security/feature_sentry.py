@@ -128,5 +128,12 @@ rep(evs and all(e["sev"] == "medium" for e in evs), "SSH bot blocks are logged q
 rep(sum("Blocked" in a["title"] for a in alerts()[n4:]) <= 1, "...at most one phone note per 6 hours for SSH bots")
 open(f"{T}/journal", "w").write("")
 r = run(TB + 30 * 86400, "report"); rep("SSH password login off" in r.stdout and "Risk: GREEN" in r.stdout, "a quiet day with only blocked bots reports GREEN and says password login is off", r.stdout[:200].replace("\n", " | "))
+
+# RZ-E75929 #4: a username that looks like an IP must not get that IP blocked
+TC = TB + 40 * 86400
+open(f"{T}/journal", "w").write("".join("Dec 30 sshd[1]: Failed password for invalid user 45.155.205.10 from 91.198.174.77 port 5123 ssh2\n" for _ in range(5)))
+run(TC); bans = state()["bans"]
+rep("91.198.174.77" in bans and "45.155.205.10" not in bans, "SSH: the real source address is blocked, not an IP-looking username", list(bans)[-3:])
+open(f"{T}/journal", "w").write("")
 print("ERRORS", state().get("errors")); shutil.rmtree(T)
 print(f"{sum(R)}/{len(R)} passed"); sys.exit(0 if all(R) else 1)

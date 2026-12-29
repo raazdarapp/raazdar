@@ -227,7 +227,12 @@ def ssh_signals():
     for line in out.splitlines():
         m = re.search(r"(Failed password|Failed publickey|Invalid user|authentication failure|Connection closed by authenticating user|Connection closed by invalid user|Disconnected from invalid user|Disconnected from authenticating user|maximum authentication attempts|banner exchange: Connection from|kex_exchange_identification|Unable to negotiate with|Received disconnect from)\D*?((?:\d{1,3}\.){3}\d{1,3}|[0-9a-f]{1,4}(?::[0-9a-f]{0,4}){2,7})", line)
         if m and (m.group(1) != "Received disconnect from" or "[preauth]" in line):   # a normal logout also says "Received disconnect"
-            stats("threat:ssh"); hit(m.group(2), "ssh", "SSH: " + m.group(1)); continue
+            # the address is the one just before "port N" (the LAST one): a bot can choose a username that looks like
+            # someone else's IP ("Invalid user 45.155.205.10 from <real IP> port ..."), and must not get that address blocked
+            src = re.findall(r"((?:\d{1,3}\.){3}\d{1,3}|[0-9a-f]{1,4}(?::[0-9a-f]{0,4}){2,7}) port \d+", line)
+            ip = src[-1] if src else (m.group(2) if not re.search(r"(user|for) \S*\d+\.\d+", line) else None)
+            if ip: stats("threat:ssh"); hit(ip, "ssh", "SSH: " + m.group(1))
+            continue
         m = re.search(r"Accepted (\w+) for (\S+) from (\S+)", line)
         if m:
             stats("login"); S["trusted"][m.group(3)] = {"until": NOW + 7 * 86400, "why": "logged in to the server"}   # never block whoever can log in

@@ -203,7 +203,7 @@ time.sleep(0.5)
 report("W09", "PASS" if alive() else "FAIL", "Malformed / prototype-pollution WS frames", "server alive" if alive() else "SERVER DOWN")
 
 vw, resp = ws_auth(victim); vw.send(json.dumps({"t": "delete_account"})); recv_all(vw, 0.5); vw.close()
-report("W10", "PASS" if req("GET", "/api/keys/" + victim.id)[0] == 404 and req("GET", "/api/keys/" + att.id)[0] in (200, 404) else "FAIL", "delete_account only deletes the authenticated user", "victim removed by own request")
+report("W10", "PASS" if req("GET", "/api/keys/" + victim.id)[0] in (404, 410) and req("GET", "/api/keys/" + att.id)[0] in (200, 404) else "FAIL", "delete_account only deletes the authenticated user", "victim removed by own request")
 
 
 # ---------------- Internal assessment 2026-11: uploads, call relay credentials ----------------

@@ -18,7 +18,7 @@
 // although Tor already encrypts and authenticates .onion connections. There we use our bundled,
 // audited implementation (pq.js), which is byte-for-byte compatible with the browser's own.
 const IS_ONION = /\.onion$/i.test(location.hostname);
-const APP_VER = "Raazdar 7.16.4"; // the one place the version lives (server, update script and error screen read it); bump sw.js cache too
+const APP_VER = "Raazdar 7.17.0"; // the one place the version lives (server, update script and error screen read it); bump sw.js cache too
 const BUILTIN_CRYPTO = !crypto.subtle && IS_ONION && !!(self.PQ && self.PQ.subtle);
 const subtle = crypto.subtle || (BUILTIN_CRYPTO ? self.PQ.subtle : undefined);
 const $ = (s) => document.querySelector(s);
@@ -299,7 +299,25 @@ async function loadKeys() {
     ecdh: await subtle.importKey("jwk", S.me.ecdhPriv, ECDH, false, ["deriveBits"]),
     spk: new Map(),
   };
+  if (S.me.mkPriv && !S.me.dev) K.mk = await subtle.importKey("jwk", S.me.mkPriv, ECDSA, false, ["sign"]);
 }
+// Main-phone key (Dec 2026): linked devices share the identity key, so it can't prove "this is the main phone".
+// The main phone has a second key that is never copied to linked devices. The server requires it to sign in as the
+// main phone and to change the device list, and contacts' apps require it on conversations the main phone starts,
+// so a removed device can't put itself back or pose as the main phone.
+async function ensureMk() {
+  if (!S || myDev() || K.mk) return;
+  const kp = await subtle.generateKey(ECDSA, true, ["sign", "verify"]);
+  S.me.mkPriv = await subtle.exportKey("jwk", kp.privateKey); S.me.mkPub = b64(new Uint8Array(await subtle.exportKey("raw", kp.publicKey)));
+  K.mk = await subtle.importKey("jwk", S.me.mkPriv, ECDSA, false, ["sign"]); persist();
+}
+const mkSign = async (bytes) => b64(await subtle.sign(SIG, K.mk, bytes));
+const devsMsg = (dl) => enc.encode(`rzdevs1|${S.me.id}|${+dl.ts}|${dl.devs.join(",")}`);
+async function devsFrame(dl) { // the main phone's key vouches for every device list it sends (and pins itself the first time)
+  if (!myDev()) await ensureMk();
+  return JSON.stringify({ t: "devs", dl, ...(K.mk ? { mk: S.me.mkPub, msig: await mkSign(devsMsg(dl)) } : {}) });
+}
+async function mkOk(pub, sigB64, bytes) { try { return await subtle.verify(SIG, await importPub(unb64(pub), ECDSA, ["verify"]), unb64(sigB64 || ""), bytes); } catch { return false; } }
 async function spkPriv(id) {
   if (K.spk.has(id)) return K.spk.get(id);
   const s = S.spks.find((x) => x.id === id); if (!s) return null;
@@ -365,6 +383,7 @@ async function maintainKeys() {
 // ---------------- contacts' keys (verified) ----------------
 async function fetchVerifiedKeys(id) {
   const r = await fetch(BASE() + "/api/keys/" + encodeURIComponent(id));
+  if (r.status === 410) { const e = new Error("This ID was removed"); e.removed = true; throw e; }
   if (!r.ok) throw new Error("No user with that ID");
   const k = await r.json();
   const signRaw = unb64(k.sign);
@@ -395,7 +414,10 @@ async function fetchVerifiedKeys(id) {
   if (!main && !Object.keys(devs).length) throw new Error("Bad prekey signature — possible tampering");
   let ikem = null;
   try { if (K1024() && typeof k.ikem === "string" && unb64(k.ikem).length === 1568 && (await subtle.verify(SIG, sk, unb64(k.isig || ""), concat(enc.encode("rzikem1|"), unb64(k.ikem))))) ikem = k.ikem; } catch {}
-  return { sign: k.sign, ecdh: k.ecdh, spk: main, devs, dlTs, spkAt: Date.now(), staff: !!k.staff, ...(ikem ? { ikem } : {}), ...(dsa ? { dsa } : {}) };
+  const pinMk = S && (id === S.me.id ? S.me.mkPub : (S.contacts[id] || (S.hidden || {})[id] || {}).mk);
+  const mk = typeof k.mk === "string" && unb64(k.mk).length === 97 ? k.mk : null;
+  if (pinMk && mk && mk !== pinMk) throw new Error("This contact's main-phone key changed — possible tampering, not sending");
+  return { sign: k.sign, ecdh: k.ecdh, spk: main, devs, dlTs, spkAt: Date.now(), staff: !!k.staff, ...(ikem ? { ikem } : {}), ...(dsa ? { dsa } : {}), ...(mk || pinMk ? { mk: pinMk || mk } : {}) };
 }
 async function refreshKeys(c, force) {
   if (force || (!c.spk && !c.devs) || Date.now() - (c.spkAt || 0) > 10 * 60e3) {
@@ -404,6 +426,7 @@ async function refreshKeys(c, force) {
     if ((c.k2 || (c.spk && c.spk.kem2)) && k.spk && !k.spk.kem2) throw new Error("This contact's stronger post-quantum key went missing — possible tampering, not sending");
     if (k.spk && k.spk.kem2) c.k2 = true;
     if (k.dsa) c.dsa = k.dsa;
+    if (k.mk && !c.mk && c.id !== S.me.id) c.mk = k.mk; // pinned on first sight; a different one is refused above
     if (k.ikem) { if (c.ikem && c.ikem !== k.ikem) throw new Error("This contact's identity changed — not sending"); c.ikem = k.ikem; }
     c.spk = k.spk; c.spkAt = k.spkAt; c.staff = k.staff;
     if (k.dlTs >= (c.dlTs || 0)) { c.devs = k.devs; c.dlTs = k.dlTs; } // never accept an older device list
@@ -505,6 +528,7 @@ async function seal(c, body, tgt) {
         const sk = await x3dhSK(dh1, await dh(K.ecdh, spkPub), ss, ephRaw);
         const init = { spk: spk.id, e: b64(ephRaw), q: b64(kct) };
         if (D87() && S.me.dsaPriv) init.ds = dsaSign(initMsg(S.me.id, c.id, init)); // post-quantum proof that this conversation really starts from us
+        if (!myDev() && K.mk) init.mks = await mkSign(initMsg(S.me.id, c.id, init)); // ...and that it starts from my main phone, not a linked device posing as it
         st = { sid: rid(9), RK: b64(sk), DHs: await genDH(), DHr: spk.pub, CKr: null, Ns: 0, Nr: 0, PN: 0, skipped: {}, init, created: Date.now() };
         [st.RK, st.CKs] = await kdfRK(st.RK, await dhJ(st.DHs.priv, st.DHr));
         ss_.s[st.sid] = st; ss_.active = st.sid;
@@ -546,6 +570,14 @@ async function unseal(envStr) {
   if (outer.m !== "r" || (own && fd === myDev())) throw new Error("bad mode");
   const known = own ? { sign: S.me.signPub, ecdh: S.me.ecdhPub } : S.contacts[from] || (S.hidden || {})[from];
   const keys = known || (await fetchVerifiedKeys(from));
+  if (!own && known && !known.removed && Date.now() - (known.spkAt || 0) > 10 * 60e3) { // now and then: is this ID still on the server? (RZ-AA2EBD)
+    try { await refreshKeys(known); } catch (e) { if (e && e.removed) { known.removed = true; persist(); } }
+  }
+  if (!own && known && known.removed) throw new Error("removed ID"); // removed by the server's owner or the family admin: its messages and approvals no longer count
+  if (fd) { // a linked device: only devices in the owner's current signed list may write (a removed one is refused)
+    if (own) { if (!(S.dl && S.dl.devs.includes(fd))) throw new Error("removed device"); }
+    else if (!(keys.devs || {})[fd]) { if (known) await refreshKeys(known, true).catch(() => {}); if (!((known || keys).devs || {})[fd]) throw new Error("removed device"); }
+  }
   const h = outer.h || {};
   const body = await withLock(skey, async () => {
     const ss_ = sessFor(skey);
@@ -553,7 +585,10 @@ async function unseal(envStr) {
     if (!st) {
       if (!h.init) { const e = new Error("unknown session"); e.heal = skey; throw e; }
       const sp = S.spks.find((x) => x.id === h.init.spk); if (!sp) { const e = new Error("expired prekey"); e.heal = skey; throw e; }
+      if ((S.seenInit || []).includes(String(h.init.e).slice(0, 44))) throw new Error("replayed first message"); // RZ-2E5DB8: an old first message can't start the chat again
       if (keys.dsa && D87() && !dsaOk(h.init.ds, initMsg(from, S.me.id, h.init), keys.dsa)) throw new Error("session start not signed by their post-quantum key"); // pinned ML-DSA key: the start must be co-signed
+      const mkPin = !fd ? (own ? S.me.mkPub : keys.mk) : null; // a conversation "from the main phone" must be signed with its main-phone key
+      if (mkPin && !(await mkOk(mkPin, h.init.mks, initMsg(from, S.me.id, h.init)))) throw new Error("session start not signed by their main phone");
       const p0 = await spkPriv(sp.id), e0 = unb64(h.init.e);
       const sk = await x3dhSK(await dh(p0.ecdh, await importPub(e0, ECDH)), await dh(p0.ecdh, await importPub(unb64(keys.ecdh), ECDH)), (() => { const q = unb64(h.init.q); if (q.length === 1568) { if (!p0.kem2) throw new Error("no 1024 key"); return kemDec(q, p0.kem2); } return kemDec(q, p0.kem); })(), e0);
       st = { sid: h.sid, RK: b64(sk), DHs: { pub: sp.pub, priv: sp.priv }, DHr: null, CKs: null, CKr: null, Ns: 0, Nr: 0, PN: 0, skipped: {}, created: Date.now() };
@@ -569,6 +604,7 @@ async function unseal(envStr) {
     let pt;
     try { pt = await aesDec(await mkKey(mk), unb64(outer.iv), unb64(outer.ct), enc.encode(route + JSON.stringify(h))); }
     catch { throw new Error("bad message"); } // replay or forgery: drop silently, never reset the session
+    if (h.init && !(S.seenInit || []).includes(String(h.init.e).slice(0, 44))) S.seenInit = [...(S.seenInit || []), String(h.init.e).slice(0, 44)].slice(-500);
     delete st.init;               // they replied on it: stop sending the handshake
     ss_.s[st.sid] = st; ss_.active = st.sid; // the session we last heard on becomes the one we send on
     const ids = Object.keys(ss_.s); // keep only the 3 newest sessions
@@ -577,7 +613,6 @@ async function unseal(envStr) {
     return JSON.parse(dec.decode(pt));
   });
   const isNew = !known;
-  if (!own && fd && known && !(known.devs || {})[fd]) refreshKeys(known, true).catch(() => {}); // a device of theirs we didn't know: reply to it too
   return { from, fd, own, keys, body, isNew };
 }
 // A session broke (e.g. restored an old backup): drop it and start fresh so the chat heals.
@@ -596,6 +631,12 @@ async function heal(skey) {
 // A message from another of MY devices (linked devices).
 async function onOwnDevice(fd, body) {
   const k = body.k;
+  if (k === "glinks") { // group invite links made or cancelled on my other device
+    const g = (S.groups || {})[body.gid]; if (!g || g.admin !== S.me.id || !body.links || typeof body.links !== "object") return;
+    const off = [...new Set([...(g.linksOff || []), ...(Array.isArray(body.off) ? body.off.filter((x) => typeof x === "string") : [])])].slice(-50);
+    const links = {}; for (const [t, l] of Object.entries(body.links)) if (/^[A-Za-z0-9_-]{8,40}$/.test(t) && l && Number.isFinite(+l.x) && !off.includes(t)) links[t] = { t: +l.t || 0, x: +l.x, used: Math.max(+l.used || 0, ((g.links || {})[t] || {}).used || 0), max: Math.min(+l.max || 0, GLINK_MAX) };
+    g.links = links; g.linksOff = off; persist(); return;
+  }
   if (k === "sent") { // I sent a message from my other device: show it here too
     const to = String(body.to || ""), m = body.msg;
     if (!m || typeof m !== "object" || !(ID_RE.test(to) || isGroup(to)) || to === S.me.id) return;
@@ -617,9 +658,10 @@ async function onOwnDevice(fd, body) {
   if (k === "gstate") { // a group I created or changed on my other device
     if (!isGroup(body.gid) || body.admin !== S.me.id || !Array.isArray(body.members)) return;
     S.groups = S.groups || {}; const g = S.groups[body.gid];
+    if (!g && !(await gidBound(body.gid, S.me.id, body.gn))) return;
     if (g && (+body.v || 0) <= (g.v || 0)) return;
     const members = body.members.filter((x) => ID_RE.test(x)).slice(0, 256), name = cleanName(body.name, 40) || "Group";
-    if (!g) { S.groups[body.gid] = { gid: body.gid, name, members, admin: S.me.id, timer: +body.timer || 0, v: +body.v || 0, unread: 0, added: Date.now(), ann: !!body.ann, ...(Array.isArray(body.admins) ? { admins: body.admins.filter((x) => ID_RE.test(x)).slice(0, 20) } : {}) }; sysMsg(body.gid, `You created "${name}"`); }
+    if (!g) { S.groups[body.gid] = { gid: body.gid, ...(typeof body.gn === "string" ? { gn: body.gn } : {}), name, members, admin: S.me.id, timer: +body.timer || 0, v: +body.v || 0, unread: 0, added: Date.now(), ann: !!body.ann, ...(Array.isArray(body.admins) ? { admins: body.admins.filter((x) => ID_RE.test(x)).slice(0, 20) } : {}) }; sysMsg(body.gid, `You created "${name}"`); }
     else Object.assign(g, { name, members, timer: +body.timer || 0, v: +body.v || 0 });
     for (const id of members) if (id !== S.me.id) ensurePeer(id).catch(() => {});
     persist(); renderList(); if (current === body.gid) renderMessages(); return;
@@ -660,6 +702,13 @@ function tunRead(ws, handler) {
     else if (typeof ev.data === "string") { let m; try { m = JSON.parse(ev.data); } catch { return; } rq = rq.then(() => handler(m)); }
   };
 }
+let mkWarned = false;
+function mainKeyLost() { // this copy has the ID's keys but not its main-phone key (an old backup, or a removed device)
+  try { inbox.onclose = null; inbox.close(); } catch {} ready = false; setConn(); // stop here: no reconnect loop
+  if (mkWarned) return; mkWarned = true;
+  modal("This copy can't sign in as the main phone", `<p>Since this ID linked a computer, the server only lets in the phone that holds its <b>main-phone key</b>. This copy doesn't have it: it was probably restored from a backup made before the device was linked, or it is a device that was removed.</p>
+    <p class="small">Open Raazdar on your main phone, or restore a newer encrypted backup made on it. If that phone is lost, make a new Raazdar ID and share it with your contacts.</p>`, [["OK", () => {}]]);
+}
 function connect() {
   if (!S) return;
   inbox = new WebSocket(wsUrl()); inbox.binaryType = "arraybuffer";
@@ -667,8 +716,10 @@ function connect() {
   inbox.onmessage = tunRead(me, async (m) => {
     if (m.t === "challenge") {
       try { await tunnelUp(me, m); } catch {}
-      const sig = await subtle.sign(SIG, K.sign, enc.encode("gc2-auth:" + m.nonce));
-      inbox.send(JSON.stringify({ t: "auth", id: S.me.id, sig: b64(sig), ...(myDev() ? { dev: myDev() } : {}) }));
+      const host = new URL(wsUrl()).host.toLowerCase(); // signed together with the challenge: only this server can use the answer
+      const sig = await subtle.sign(SIG, K.sign, enc.encode(`gc3-auth:${host}|${m.nonce}`));
+      const msig = !myDev() && K.mk ? await mkSign(enc.encode(`gc3-main:${host}|${m.nonce}`)) : null;
+      inbox.send(JSON.stringify({ t: "auth", v: 3, id: S.me.id, sig: b64(sig), ...(myDev() ? { dev: myDev() } : {}), ...(msig ? { msig } : {}) }));
     } else if (m.t === "legacy" && Array.isArray(m.items)) { legacyReceive(m.items);
     } else if (m.t === "ready") {
       ready = true; retry = 1000; setConn();
@@ -677,14 +728,17 @@ function connect() {
       if (!!S.staffMode !== !!m.staff) { S.staffMode = !!m.staff; S.staffServer = m.server || ""; persist(); staffBanner(); }
       syncPush(); wakeSync(); sendPass();
       if (typeof m.ep === "string") { if (S.srvEp && S.srvEp !== m.ep) resendUnconfirmed(); if (S.srvEp !== m.ep) { S.srvEp = m.ep; persist(); } }
-      if (S.dl && (!m.dl || +m.dl.ts < +S.dl.ts)) inbox.send(JSON.stringify({ t: "devs", dl: S.dl })); // after a server restart
+      if (S.dl && Array.isArray(m.devGone) && !myDev() && m.devGone.some((d) => S.dl.devs.includes(d))) { // a device unlinked itself: take it off the signed list
+        const dl = await signDevList(S.dl.devs.filter((d) => !m.devGone.includes(d))); S.dl = dl; persist(); inbox.send(await devsFrame(dl)); setTimeout(announceDevices, 1500);
+      } else if (S.dl && (!m.dl || +m.dl.ts < +S.dl.ts || (m.mk === false && S.dl.devs.length))) inbox.send(await devsFrame(S.dl)); // after a server restart, or to pin the main-phone key
       else if (m.dl && (!S.dl || +m.dl.ts > +S.dl.ts)) { S.dl = { ts: +m.dl.ts, devs: m.dl.devs, sig: m.dl.sig }; persist(); }
     } else if (m.t === "msg") onEnvelope(m);
-    else if (m.t === "plan" || m.t === "redeemed" || m.t === "revoked") onPlanFrame(m);
+    else if (m.t === "plan" || m.t === "redeemed" || m.t === "revoked" || m.t === "orgrekeyed") onPlanFrame(m);
     else if (m.t === "turn") { const w = turnWait; turnWait = null; if (w) w(m); }
     else if (m.t === "uptoken") { const w = upWait; upWait = null; if (w) w(m.token); }
     else if (m.t === "deleted") { if (onDeleted) onDeleted(); }
     else if (m.t === "devs") { const w = devsWait; devsWait = null; if (w) w(m); }
+    else if (m.t === "error" && m.error === "main key") mainKeyLost();
     else if (m.t === "error" && m.error === "auth failed") register().then(() => inbox.close()).catch(() => {}); // RAM-only server restarted
   });
   inbox.onclose = (ev) => {
@@ -728,12 +782,14 @@ function trimKept() {
   for (let i = S.outbox.length - 1; i >= 0; i--) {
     const o = S.outbox[i]; if (!o.q) continue;
     bytes += o.env.length;
-    if (now - o.q > KEEP_MS || (o.r || 0) > 5 || bytes > KEEP_BYTES) { S.outbox.splice(i, 1); cut = true; }
+    // a kept copy of a message since deleted for everyone, or past its disappearing time, is never sent again (RZ-70EB3A)
+    const key = o.k || o.local, lm = key && o.conv ? (S.msgs[o.conv] || []).find((x) => x.mid === key) : undefined, gone = key && o.conv && (!lm || lm.deleted || (lm.exp && lm.exp < now));
+    if (gone || now - o.q > KEEP_MS || (o.r || 0) > 5 || bytes > KEEP_BYTES) { S.outbox.splice(i, 1); cut = true; }
   }
   if (cut) persist();
 }
 function resendUnconfirmed() {
-  if (!S) return; let n = 0;
+  if (!S) return; let n = 0; trimKept();
   for (const o of S.outbox) if (o.q) { o.h = 0; o.nd = 0; o.r = (o.r || 0) + 1; n++; }
   if (n) { persist(); flushOutbox(); }
 }
@@ -777,7 +833,10 @@ const peer = (id) => S.contacts[id] || (S.hidden || {})[id];
 // U+202E etc. make "invoice\u202Efdp.apk" display as "invoicekpa.pdf", and a name can be made to read as someone else's.
 const HIDDEN_CH = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\u3164\ufeff\uffa0]/g;
 const cleanName = (v, n) => String(v || "").replace(HIDDEN_CH, "").replace(/\s+/g, " ").trim().slice(0, n);
-const displayName = (c) => (c.gid ? c.name || "Group" : c.customName || c.name || dirName(c.id) || "Anonymous " + c.id.slice(0, 4));
+// A name from a signed directory (the family's, or the firm's set by its admin) wins over the name a sender picks for
+// themselves, so nobody can pose as a family member or colleague by choosing their name (RZ-CC3A6F)
+const orgDirName = (id) => (S && S.org && S.org.dir && typeof S.org.dir[id] === "string" ? S.org.dir[id] : "");
+const displayName = (c) => (c.gid ? c.name || "Group" : c.customName || dirName(c.id) || orgDirName(c.id) || c.name || "Anonymous " + c.id.slice(0, 4));
 const memberName = (id) => (id === S.me.id ? "You" : peer(id) ? displayName(peer(id)) : dirName(id) || "Anonymous " + id.slice(0, 4));
 const dirName = (id) => { const e = FAM && FAM.dirOk && FAM.dir.entries.find((x) => x.id === id); return e ? e.name : ""; };
 const callTitle = (m) => (m.cst === "missed" ? "Missed " + (m.video ? "video" : "voice") + " call" : m.video ? "Video call" : "Voice call");
@@ -820,7 +879,8 @@ async function syncSelf(body) { // e.g. "I sent this message": sealed for each o
     for (const t of await myOtherDevices()) {
       const o = { to: addrOf(S.me.id, t.dev), mid: rid(16), env: await seal(selfKeysC, { ...body, mid: body.mid || rid() }, t), local: null, conv: null };
       if (o.env.length > MAX_ENV) continue;
-      S.outbox.push(o); persist(); if (dropReady) dropSend(o);
+      // not straight after the real message: back to back, the two drops told the server who sent it (RZ-1F345A)
+      S.outbox.push(o); persist(); setTimeout(() => { if (dropReady && S && S.outbox.includes(o)) dropSend(o); }, 2000 + Math.random() * 18000);
     }
   } catch {}
 }
@@ -839,8 +899,9 @@ async function sendBody(id, local, body, msg) {
     syncSelf({ k: "sent", to: id, msg: { ...msg, status: "sent" }, ...(isGroup(id) ? {} : { cname: c.name || "", keys: { sign: c.sign, ecdh: c.ecdh } }) });
   } catch (e) { setStatus(id, local, "failed"); toast(e.message); }
 }
-function takeReply() { const r = replyTo; cancelReply(); return r ? { re: r } : {}; }
-async function sendText(text) { return sendTextTo(current, text, takeReply()); }
+// a pending reply belongs to the chat it was started in: a broadcast or another chat never carries it (RZ-72527E)
+function takeReply(to) { const r = replyTo; if (!r || (to && r.cid && r.cid !== to)) return {}; cancelReply(); const { cid, ...rest } = r; return { re: rest }; }
+async function sendText(text) { return sendTextTo(current, text, takeReply(current)); }
 async function sendTextTo(id, text, re = {}) {
   const c = conv(id); if (!c) return;
   const ts = Date.now(), local = rid(12), timer = timerFor(c);
@@ -849,7 +910,7 @@ async function sendTextTo(id, text, re = {}) {
 }
 async function sendKind(id, kind, fields) { // files and voice messages
   const c = conv(id); if (!c) return;
-  const ts = Date.now(), local = rid(12), timer = timerFor(c), re = takeReply();
+  const ts = Date.now(), local = rid(12), timer = timerFor(c), re = takeReply(id);
   const { name: fname, got, ...rest } = fields; // "name" in the wire format is the sender's nickname
   await sendBody(id, local, { k: kind, mid: local, ...rest, ...(fname ? { fname } : {}), name: S.me.name, ts, timer, ...re }, { mid: local, me: true, kind, ...fields, ts, status: "sending", exp: timer ? ts + timer : 0, ...re });
 }
@@ -867,15 +928,19 @@ async function sendPhoto(id, photo, once) {
 // group admin actions — only the admin's group "state" messages are accepted by members
 async function pushGroupState(g, extraTo = []) {
   g.v = (g.v || 0) + 1;
-  const st = { k: "gstate", gid: g.gid, name: g.name, members: g.members, admin: g.admin, timer: g.timer || 0, v: g.v, name_: S.me.name, ...(g.ann ? { ann: 1, admins: g.admins || [g.admin] } : {}), ...(g.org ? { org: g.org } : {}) };
+  const st = { k: "gstate", gid: g.gid, ...(g.gn ? { gn: g.gn } : {}), name: g.name, members: g.members, admin: g.admin, timer: g.timer || 0, v: g.v, name_: S.me.name, ...(g.ann ? { ann: 1, admins: g.admins || [g.admin] } : {}), ...(g.org ? { org: g.org } : {}) };
   await Promise.all([...new Set([...others(g), ...extraTo])].map(async (id) => { try { await post(await ensurePeer(id), { ...st, name: g.name, mid: rid() }, null, g.gid); } catch {} }));
   syncSelf({ ...st, name: g.name, mid: rid() });
 }
+// A group's ID is bound to the ID of the person who made it (RZ-4B232A): a member who isn't the admin can't make a
+// newly added member's app believe they are. Older groups (13-character IDs) keep working as before.
+const gidFor = async (admin, gn) => "G" + toB64u(new Uint8Array(await subtle.digest("SHA-256", enc.encode(`rzgid1|${admin}|${gn}`)))).slice(0, 16);
+async function gidBound(gid, admin, gn) { return gid.length !== 17 || (typeof gn === "string" && /^[A-Za-z0-9_-]{8,24}$/.test(gn) && (await gidFor(admin, gn)) === gid); }
 async function createGroup(name, ids, ann) {
   for (const id of ids) await ensurePeer(id);
-  const gid = "G" + rid(12);
+  const gn = rid(12), gid = await gidFor(S.me.id, gn);
   S.groups = S.groups || {};
-  const g = (S.groups[gid] = { gid, name, members: [S.me.id, ...ids], admin: S.me.id, timer: 0, v: 0, unread: 0, added: Date.now(), ...(ann ? { ann: true } : {}) });
+  const g = (S.groups[gid] = { gid, gn, name, members: [S.me.id, ...ids], admin: S.me.id, timer: 0, v: 0, unread: 0, added: Date.now(), ...(ann ? { ann: true } : {}) });
   msgs(gid).push({ mid: rid(), sys: true, text: `You created "${name}"`, ts: Date.now() });
   persist(); await pushGroupState(g); renderList(); openChat(gid);
 }
@@ -921,10 +986,15 @@ async function onEnvelope(m, viaMesh) {
   if (k === "rcpt") { for (const id of [].concat(body.mids || []).slice(0, 50)) if (typeof id === "string" && MID_RE.test(id)) { markDelivered(cid, id, from); confirmKept(cid, id, from); } persist(); return; }
 
   if (k === "gstate") {
-    if (!isGroup(body.gid) || !Array.isArray(body.members) || body.members.length > 256 || body.admin !== from) return;
     S.groups = S.groups || {};
     const g = S.groups[body.gid];
-    if (g && g.admin !== from) return;            // only the admin may change a group
+    // a firm's announcement channel: the firm's owner may correct it even if another admin made it, and an admin who was
+    // removed from the firm can no longer change it (RZ-7F38AA)
+    const firmAnn = g && g.ann && S.org && S.org.ann === g.gid, byOwner = firmAnn && from === S.org.admin && body.admin === g.admin;
+    if (!isGroup(body.gid) || !Array.isArray(body.members) || body.members.length > 256 || (body.admin !== from && !byOwner)) return;
+    if (g && g.admin !== from && !byOwner) return;            // only the admin may change a group
+    if (!g && !(await gidBound(body.gid, body.admin, body.gn))) return; // a new group must come from the admin its ID names
+    if (firmAnn && !byOwner && from !== S.org.admin && !(S.org.admins || []).includes(from)) return; // no longer one of the firm's admins
     if (g && (+body.v || 0) <= (g.v || 0)) return; // stale
     const members = body.members.filter((x) => ID_RE.test(x)).slice(0, 256);
     if (!members.includes(S.me.id)) { if (g) { sysMsg(g.gid, "You were removed from this group"); g.members = []; g.removed = true; } persist(); renderList(); if (current === body.gid) renderMessages(); return; }
@@ -980,11 +1050,23 @@ async function onEnvelope(m, viaMesh) {
   if (k === "react" || k === "del") {
     const ref = String(body.ref || ""), m = list.find((x) => x.mid === ref); if (!m) return;
     if (k === "react") { const e = String(body.e || "").slice(0, 8); m.rx = m.rx || {}; if (e && !/[<>&"']/.test(e)) m.rx[from] = e; else delete m.rx[from]; }
-    else if (!m.me && m.from === from) { for (const f of ["text", "data", "name", "kind", "re", "rx", "once", "dur", "size", "mime", "blob", "got"]) delete m[f]; m.deleted = true; }
+    else if (!m.me && m.from === from) { // delete for everyone: keep only what's needed to show "deleted" (RZ-A7D065)
+      for (const f of Object.keys(m)) if (!["mid", "id", "from", "me", "ts", "exp"].includes(f)) delete m[f]; m.deleted = true;
+      const tgt = isGroup(cid) ? (S.groups || {})[cid] : S.contacts[cid] || (S.hidden || {})[cid], lm = [...list].reverse().find((x) => !x.sys);
+      if (tgt && lm === m) tgt.last = { text: "Message deleted", ts: m.ts, me: false }; // the chat list doesn't keep showing it
+    }
     persist(); renderList(); if (current === cid) renderMessages(true); return;
   }
-  const ts = Date.now(), timer = +body.timer || 0, exp = timer ? ts + timer : 0;
-  const re = body.re && typeof body.re === "object" ? { re: { mid: safeMid(body.re.mid), who: ID_RE.test(body.re.who) ? body.re.who : "", text: String(body.re.text || "").slice(0, 140) } } : {};
+  // the sender's timer, but never longer than this chat's own (or the office's) disappearing rule here (RZ-E53B97, RZ-D9CF01)
+  const chatHere = isGroup(cid) ? (S.groups || {})[cid] : S.contacts[cid] || (S.hidden || {})[cid], mine = chatHere ? timerFor(chatHere) : 0, sent = Math.max(0, +body.timer || 0);
+  const ts = Date.now(), timer = sent && mine ? Math.min(sent, mine) : sent || mine, exp = timer ? ts + timer : 0;
+  // a reply quote shows OUR copy of the quoted message, not what the sender says it was: a sender could put invented
+  // words under "You" or a trusted contact's name, and hide a scam link in the quote (RZ-4F9FA6, RZ-036F7F)
+  let re = {};
+  if (body.re && typeof body.re === "object") {
+    const qm = safeMid(body.re.mid), orig = qm && (S.msgs[cid] || []).find((x) => x.mid === qm || x.id === qm);
+    re = orig && !orig.deleted ? { re: { mid: qm, who: orig.me ? S.me.id : orig.from || cid, text: String(orig.text || (orig.kind ? "[" + orig.kind + "]" : "")).slice(0, 140) } } : { re: { mid: qm, who: "", text: "", gone: 1 } };
+  }
   const fwd = Math.max(0, Math.min(99, Math.floor(+body.fwd || 0))); if (fwd) re.fwd = fwd; // how many times this was forwarded
   let msg, cleanImg = null;
   const stranger = !!(conv(cid) && conv(cid).request); // someone you haven't added (or a group they put you in)
@@ -1012,6 +1094,10 @@ async function onEnvelope(m, viaMesh) {
   else if (k === "voice" && typeof body.data === "string" && body.data.length < 1.6e6) msg = { mid, from, me: false, kind: "voice", data: body.data, mime: /^audio\/[a-z0-9.+-]{1,30}(;[ a-z0-9=.,"-]{0,60})?$/i.test(String(body.mime || "")) ? String(body.mime) : "audio/mp4", dur: Math.min(600, +body.dur || 0), ts, exp, ...re };
   else return;
   if (msg && msg.kind === "file" && msg.blob && !msg.verdict) { const v = fileVerdict(null, msg.name); if (v.level !== "ok") msg.verdict = v; } // name check now, full check after download
+  if (msg && stranger && (msg.pend || msg.data)) { // someone you haven't added: at most 8 MB of photos/files kept until you accept (RZ-C5F7A3)
+    const held = (S.msgs[cid] || []).reduce((n, x) => n + (x.me ? 0 : String(x.pend || x.data || "").length), 0), add = String(msg.pend || msg.data).length;
+    if (held + add > 8 * 1024 * 1024) { delete msg.pend; delete msg.data; msg.kind = "text"; msg.text = "[A photo or file from someone you haven't added wasn't kept: too much. Accept the chat to receive files.]"; }
+  }
   if (msg) {
     list.push(msg); target.last = { text: (isGroup(cid) ? displayName(c) + ": " : "") + preview(msg), ts, me: false };
     if (current !== cid || document.hidden) {
@@ -1089,12 +1175,12 @@ function photoDialog(file) {
 function viewPhoto(mid) {
   const m = msgs(current).find((x) => x.mid === mid); if (!m || !m.data) return;
   const v = $("#viewer"); $("#viewer-img").src = photoUrl(mid, m.data); v.classList.remove("hidden");
+  if (m.once && !m.me) { // view-once: gone from storage the moment it opens, not when the viewer is closed (RZ-B63FB3)
+    m.data = null; m.opened = true; persist(); flush().catch(() => {});
+  }
   v.onclick = () => {
     v.classList.add("hidden"); $("#viewer-img").removeAttribute("src");
-    if (m.once && !m.me) { // view-once: destroy after viewing
-      URL.revokeObjectURL(urlCache.get(mid)); urlCache.delete(mid);
-      m.data = null; m.opened = true; persist(); renderMessages();
-    }
+    if (m.once && !m.me) { URL.revokeObjectURL(urlCache.get(mid)); urlCache.delete(mid); renderMessages(); }
   };
 }
 
@@ -1248,7 +1334,7 @@ function renderYou() {
         <button id="you-copy">${IC.copy}Copy ID</button>
       </div>
     </div>
-    ${FAM ? `<div class="card-h">Family</div><div class="card">${rowItem("group", FAM.name || "Family", FAM.admin ? "Directory, notice · manage the family" : "Family directory and notices", 'data-act="family"')}</div>` : ""}
+    ${FAM ? `<div class="card-h">Family</div><div class="card">${rowItem("group", esc(FAM.name || "Family"), FAM.admin ? "Directory, notice · manage the family" : "Family directory and notices", 'data-act="family"')}</div>` : ""}
     ${S.guest ? `<div class="notice">👤 Guest account on this device. It erases itself after 30 days without use and has no passcode. <a href="#" data-act="pass">Set a passcode</a> to make it a full account.</div>` : ""}
     ${STORAGE_MODE !== "indexeddb" ? `<div class="notice">⚠️ This browser may erase Raazdar when it closes. Keep an encrypted backup.</div>` : ""}
     <div class="card-h">Plan</div>
@@ -1686,7 +1772,7 @@ function renderMessages(keepScroll) {
     if (m.sys) { html += `<div class="sys">${esc(m.text)}</div>`; continue; }
     const tick = m.me && !m.deleted ? `<span class="tick ${m.status}">${TICK[m.status] || ""}</span>` : "";
     const who = m.wn && !m.me ? `<span class="who">${esc(m.wn)}</span>` : grp && !m.me && m.from ? `<span class="who ${colorClass(m.from)}t">${esc(memberName(m.from))}</span>` : "";
-    const quote = m.re && !m.deleted ? `<span class="quote" data-jump="${esc(m.re.mid)}"><b>${esc(m.re.who === S.me.id ? "You" : memberName(m.re.who))}</b>${esc(m.re.text)}</span>` : "";
+    const quote = m.re && !m.deleted ? (m.re.gone ? `<span class="quote"><i class="muted">Replying to a message that isn't on this device</i></span>` : `<span class="quote" data-jump="${esc(m.re.mid)}"><b>${esc(m.re.who === S.me.id ? "You" : memberName(m.re.who))}</b>${esc(m.re.text)}</span>`) : "";
     const fresh = seenFor === current && !seen.has(m.mid); seen.add(m.mid);
     html += `<div class="msg ${m.me ? "me" : "them"} ${m.men && !m.me ? "ment-me" : ""} ${m.kind === "img" && !m.deleted ? "img" : ""} ${fresh ? "pop" : ""} ${selecting && selected.has(m.mid) ? "picked" : ""}" data-m="${esc(m.mid)}">${who}${m.fwd && !m.deleted ? `<div class="fwd">${m.fwd >= 5 ? "↪↪ Forwarded many times" : "↪ Forwarded"}</div>` : ""}${quote}${bubbleBody(m)}<span class="foot">${m.edited && !m.deleted ? `<span class="edited">Edited</span>` : ""}${m.star ? `<span class="star-ico">${IC.star}</span>` : ""}${m.exp ? "⏱" : ""}${new Date(m.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}${tick}</span></div>`;
     const rx = Object.entries(m.rx || {});
@@ -1881,7 +1967,7 @@ function msgInfo(m) {
   let body = `<div class="preview-msg">${esc(preview(m))}</div><div class="card">`;
   if (m.me) {
     body += rowItem("ok", "Sent", t(m.ts));
-    if (c && c.gid) { const dl = m.dl || []; body += rowItem("read", `Delivered to ${dl.length} of ${others(c).length}`, dl.map(memberName).join(", ") || "Not yet"); }
+    if (c && c.gid) { const dl = m.dl || []; body += rowItem("read", `Delivered to ${dl.length} of ${others(c).length}`, esc(dl.map(memberName).join(", ")) || "Not yet"); }
     else body += rowItem("read", "Delivered", m.status === "delivered" ? "Yes, to their device" : m.status === "failed" ? "Not sent" : "Not yet");
   } else body += rowItem("ok", "Received", t(m.ts));
   if (m.edited) body += rowItem("edit", "Edited", "");
@@ -1904,7 +1990,12 @@ function syncSelBar() {
     $("#sel-x").onclick = endSelect;
     $("#sel-del").onclick = () => { const l = msgs(current).filter((m) => selected.has(m.mid)); if (l.length) deleteSheet(l); };
     $("#sel-star").onclick = () => { const l = msgs(current).filter((m) => selected.has(m.mid) && !m.deleted); const on = !l.every((m) => m.star); l.forEach((m) => (m.star = on)); persist(); toast(on ? "Starred" : "Unstarred"); endSelect(); };
-    $("#sel-fwd").onclick = () => { const l = msgs(current).filter((m) => selected.has(m.mid) && canForward(m)); if (!l.length) return toast("Nothing here can be forwarded"); forwardMany(l); };
+    $("#sel-fwd").onclick = () => { // the same blocks as forwarding one message (RZ-27C440)
+      if (staffBlock("Forwarding")) return;
+      if (!selected.size) return;
+      const cc = conv(current); if (cc && cc.request && msgs(current).some((m) => selected.has(m.mid) && !m.me)) return toast("Accept this chat before forwarding its messages");
+      const l = msgs(current).filter((m) => selected.has(m.mid) && canForward(m) && !m.pend && !(m.verdict && m.verdict.level === "danger"));
+      if (!l.length) return toast("Nothing here can be forwarded"); forwardMany(l); };
   }
   $("#sel-n").textContent = selected.size + " selected";
 }
@@ -1955,7 +2046,7 @@ function deleteForAll(id, m) {
 let replyTo = null;
 function startReply(m) {
   if (editing) { editing = null; $("#msg-input").value = ""; }
-  replyTo = { mid: m.mid, who: m.me ? S.me.id : m.from || current, text: preview(m).slice(0, 140) };
+  replyTo = { mid: m.mid, who: m.me ? S.me.id : m.from || current, text: preview(m).slice(0, 140), cid: current };
   $("#rb-who").textContent = replyTo.who === S.me.id ? "Replying to yourself" : "Replying to " + memberName(replyTo.who);
   $("#rb-text").textContent = replyTo.text; $("#reply-bar").classList.remove("hidden"); $("#msg-input").focus();
 }
@@ -2158,7 +2249,7 @@ async function legacySave(text, heirs, every) {
     items.push({ to, blob: await legacySeal(to, { from: S.me.id, name: S.me.name || "", text, at, to, signPub: S.me.signPub, sig }) });
   }
   const L = S.legacy || {}, token = L.token || b64(rand(32)).replace(/[+/=]/g, (ch) => ({ "+": "-", "/": "_", "=": "" }[ch]));
-  const r = await fetch(BASE() + "/api/legacy", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "put", vid: L.vid, token, every, items }) });
+  const r = await fetch(BASE() + "/api/legacy", { method: "POST", headers: { "Content-Type": "application/json", "X-Upload-Token": await uploadToken("legacy") }, body: JSON.stringify({ action: "put", vid: L.vid, token, every, items }) });
   const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || "Couldn't reach the server");
   S.legacy = { vid: j.vid, token, every, heirs, text, next: j.next, saved: at }; persist();
 }
@@ -2329,6 +2420,21 @@ function attachSheet() {
     f.click();
   });
 }
+// Removes a JPEG's metadata blocks (EXIF and XMP with GPS, camera and times in APP1, IPTC in APP13, comments) without
+// re-encoding the picture. Colour profiles (APP2) and Adobe colour data (APP14) stay, so the picture looks the same.
+function jpegNoMeta(b) {
+  if (b.length < 4 || b[0] !== 0xff || b[1] !== 0xd8) return b;
+  const out = [b.subarray(0, 2)]; let i = 2, done = false;
+  while (i + 4 <= b.length && b[i] === 0xff) {
+    const m = b[i + 1], len = (b[i + 2] << 8) | b[i + 3];
+    if (m === 0xda) { out.push(b.subarray(i)); done = true; break; } // start of the image data: the rest is pixels
+    if (len < 2 || i + 2 + len > b.length) return b;   // not a JPEG we understand: send it untouched
+    if (!(m === 0xe1 || m === 0xed || m === 0xfe)) out.push(b.subarray(i, i + 2 + len));
+    i += 2 + len;
+  }
+  if (!done) return b;
+  const n = out.reduce((a, x) => a + x.length, 0), r = new Uint8Array(n); let o = 0; for (const x of out) { r.set(x, o); o += x.length; } return r;
+}
 function fileDialog(file) {
   const id = current; if (!conv(id)) return;
   const big = file.size > Math.min(INLINE_MAX, MAX_FILE());
@@ -2336,8 +2442,9 @@ function fileDialog(file) {
   const name = String(file.name || "file").replace(/[\\/\u0000-\u001f]/g, "_").slice(0, 80);
   modal("Send file", `<div class="filecard wide"><span class="fi">${esc((name.split(".").pop() || "FILE").slice(0, 4).toUpperCase())}</span><span><span class="fn">${esc(name)}</span><span class="fs">${fmtSize(file.size)}</span></span></div><p class="muted small mt">Encrypted end to end. Only the people in this chat can open it.</p>`,
     [["Send", async () => {
-      const bytes = new Uint8Array(await file.arrayBuffer()), mime = String(file.type || "").slice(0, 80);
-      if (!big) return sendKind(id, "file", { data: b64(bytes), name, mime, size: file.size });
+      const raw = new Uint8Array(await file.arrayBuffer()), mime = String(file.type || "").slice(0, 80);
+      const bytes = /\.jpe?g$/i.test(name) || mime === "image/jpeg" ? jpegNoMeta(raw) : raw; // a JPEG sent as a file loses its location and camera data too (RZ-48DCF3)
+      if (!big) return sendKind(id, "file", { data: b64(bytes), name, mime, size: bytes.length });
       toast("Encrypting and uploading…");
       try { const blob = await uploadBig(bytes); await sendKind(id, "file", { blob, name, mime, size: file.size, got: true }); }
       catch (e) { toast(e.message || "Upload failed"); }
@@ -2683,11 +2790,13 @@ function groupLinkMake(g) {
     modal("Group invite link", `<p class="small">Anyone with this link can join <b>${esc(g.name)}</b>. It works for ${GLINK_DAYS} days or ${l.max} people, whichever comes first.</p>
       <input id="gl-url" readonly value="${esc(url)}" /><p class="small muted">Used ${l.used} of ${l.max} · until ${fmtDate(l.x)}. The link doesn't contain the group's name.</p>`,
       [["Copy link", () => { copy(url, "Link copied"); return true; }, "primary"], ...(navigator.share ? [["Share…", () => { navigator.share({ url, text: "Join my group on Raazdar" }).catch(() => {}); return true; }]] : []),
-       ["Cancel this link", () => { delete g.links[t]; persist(); toast("Link cancelled. Nobody new can join with it"); }, "danger"], ["Close", () => {}]]);
+       ["Cancel this link", () => { delete g.links[t]; g.linksOff = [...(g.linksOff || []), t].slice(-50); persist(); syncGroupLinks(g); toast("Link cancelled. Nobody new can join with it"); }, "danger"], ["Close", () => {}]]);
   };
   if (t) return show();
-  t = rid(16); g.links[t] = { t: now, x: now + GLINK_DAYS * 864e5, used: 0, max: GLINK_MAX }; persist(); show();
+  t = rid(16); g.links[t] = { t: now, x: now + GLINK_DAYS * 864e5, used: 0, max: GLINK_MAX }; persist(); syncGroupLinks(g); show();
 }
+// My other devices keep the same group links, and a cancelled link stays cancelled on all of them (RZ-4FE540)
+function syncGroupLinks(g) { syncSelf({ k: "glinks", gid: g.gid, links: g.links || {}, off: g.linksOff || [], mid: rid() }).catch(() => {}); }
 function groupLinkDialog(d) {
   if (d.a === S.me.id) return toast("That's your own group's link");
   if ((S.groups || {})[d.g] && S.groups[d.g].members.includes(S.me.id)) { openChat(d.g); return toast("You're already in this group"); }
@@ -2704,7 +2813,7 @@ function groupLinkDialog(d) {
 async function onGroupJoin(from, c, body) { // on the admin's phone
   const g = (S.groups || {})[body.gid]; if (!g || g.admin !== S.me.id || g.removed) return;
   // security fix (Dec 2026): only the link's own entry counts; "__proto__"/"constructor" used to pass as a valid link
-  const t = String(body.t || ""), l = g.links && Object.hasOwn(g.links, t) && g.links[t] && typeof g.links[t] === "object" && Number.isFinite(g.links[t].x) ? g.links[t] : null, now = Date.now();
+  const t = String(body.t || ""), l = g.links && Object.hasOwn(g.links, t) && g.links[t] && typeof g.links[t] === "object" && Number.isFinite(g.links[t].x) && !(g.linksOff || []).includes(t) ? g.links[t] : null, now = Date.now();
   if (g.members.includes(from)) return pushGroupState(g); // already in: just send the group again
   if (!l || l.x < now || l.used >= l.max) return post(c, { k: "gjoinno", gid: g.gid, mid: rid() }, null, g.gid).catch(() => {});
   if (g.members.length + 1 > lim().group) return post(c, { k: "gjoinno", gid: g.gid, full: 1, mid: rid() }, null, g.gid).catch(() => {});
@@ -2850,7 +2959,9 @@ function retireDisguise() {
 // ---------------- PANIC ----------------
 let wiping = false, onDeleted = null;
 async function panicWipe(dest = "/wipe") {
-  if (wiping) return; wiping = true; winSay({ t: "lock" }); // other Raazdar windows close their view too
+  if (wiping) return; wiping = true; WIN.leaving = true;
+  try { await clearResume(); } catch {} // first: no other window may resume without the passcode (RZ-5D3F64)
+  winSay({ t: "lock" }); // other Raazdar windows close their view too
   $("#shield").classList.remove("hidden"); document.title = "New Tab"; closeModal();
   try {
     if (S) {
@@ -2900,10 +3011,11 @@ function panicSettings() {
       <li>10 wrong passcodes in a row</li>
       <li>Security → Erase everything</li>
     </ul>
+    <p class="small muted">From the lock screen (logo, duress passcode, 10 wrong passcodes) the app's keys are still locked, so it erases <b>this device</b> only: your ID stays on the server and on your linked devices until you erase it from an unlocked app there. Holding 🔒 and <b>Erase everything</b> also delete your ID from the server, erase your linked devices and tell your contacts.</p>
     <label class="opt"><input type="checkbox" id="ps-burn" ${S.settings.burnRemote !== false ? "checked" : ""}/> Also ask my contacts' Raazdar apps to erase my chats</label><p class="small muted">Their app deletes them when it's next online. No app can undo a screenshot or a photo of the screen.</p>
     <p class="small mt"><b>Auto-erase</b> if the app isn't unlocked for:</p>
     ${[[0, "Never"], [3, "3 days"], [7, "7 days"], [30, "30 days"]].map(([d, l]) => `<label class="opt"><input type="radio" name="ae" value="${d}" ${ae === d ? "checked" : ""}/> ${l}</label>`).join("")}
-    <p class="small mt"><b>Duress passcode</b> — if someone forces you to unlock, type this instead. The app quietly erases itself and opens like a fresh install.</p>
+    <p class="small mt"><b>Duress passcode</b> — if someone forces you to unlock, type this instead. The app quietly erases itself from this device and opens like a fresh install.</p>
     <input id="ps-duress" type="password" placeholder="${hasDuress ? "New duress passcode (blank = keep)" : "Set a duress passcode (optional)"}" />
     <p id="ps-err" class="err"></p>`,
     [["Save", async () => {
@@ -3489,9 +3601,10 @@ function timerDialog() {
       if (c.gid) await pushGroupState(c); else await post(c, { k: "timer", mid: rid(), timer: v, name: S.me.name }).catch((e) => toast(e.message));
     }, "primary"], ["Cancel", () => {}]]);
 }
-async function safetyNumber(c) {
-  const h = new Uint8Array(await subtle.digest("SHA-384", enc.encode([S.me.signPub, c.sign].sort().join("|"))));
-  const g = []; for (let i = 0; i < 24; i += 2) g.push(String(((h[i] << 8) | h[i + 1]) % 100000).padStart(5, "0"));
+async function safetyNumber(c) { // v2 (Dec 2026, RZ-B0FC28): covers the post-quantum identity keys too, and uses the full digit range
+  const me = [S.me.signPub, S.me.dsa || "", S.me.ikem || ""].join(","), them = [c.sign, c.dsa || "", c.ikem || ""].join(",");
+  const h = new Uint8Array(await subtle.digest("SHA-384", enc.encode("rzsafety2|" + [me, them].sort().join("|"))));
+  const g = []; for (let i = 0; i < 48; i += 4) g.push(String((((h[i] << 24) >>> 0) + (h[i + 1] << 16) + (h[i + 2] << 8) + h[i + 3]) % 100000).padStart(5, "0"));
   return g.slice(0, 6).join(" ") + "\n" + g.slice(6).join(" ");
 }
 async function safetyDialog() {
@@ -3616,7 +3729,7 @@ function takeNative() {
   if (!NATIVE || !S) return;
   try {
     const w = NATIVE.takeWake ? String(NATIVE.takeWake() || "") : "";
-    if (w === "answer") { if (call && !call.out && !call.t0) acceptCall(); else wakeAnswer = Date.now() + 40e3; }
+    if (w === "answer") { if (call && !call.out && !call.t0) acceptCall(); else wakeAnswer = Date.now() + 15e3; } // just long enough for the call that rang to reconnect (RZ-A37189)
   } catch {}
   try {
     const l = NATIVE.takeLink ? String(NATIVE.takeLink() || "") : "";
@@ -3665,8 +3778,9 @@ async function signDevList(devs) {
   const msg = enc.encode(`rzdevs1|${S.me.id}|${ts}|${devs.join(",")}`), sig = await subtle.sign(SIG, K.sign, msg);
   return { ts, devs, sig: b64(sig), ...(D87() && S.me.dsaPriv ? { ds: dsaSign(msg) } : {}) };
 }
-function sendDevs(dl) {
-  return new Promise((res) => { if (!ready) return res({ ok: false }); devsWait = res; inbox.send(JSON.stringify({ t: "devs", dl })); setTimeout(() => { if (devsWait === res) { devsWait = null; res({ ok: false }); } }, 8000); });
+async function sendDevs(dl) {
+  const f = await devsFrame(dl);
+  return new Promise((res) => { if (!ready) return res({ ok: false }); devsWait = res; inbox.send(f); setTimeout(() => { if (devsWait === res) { devsWait = null; res({ ok: false }); } }, 8000); });
 }
 function devicesDialog() {
   const devs = (S.dl && S.dl.devs) || [], names = S.devNames || {};
@@ -3694,7 +3808,7 @@ async function linkDevice(opt = {}) {
     const r = await sendDevs(dl); if (!r.ok) throw new Error("Couldn't reach the server");
     S.dl = dl; S.devNames = { ...(S.devNames || {}), [d]: name }; persist(); selfKeysC = null;
     // the new device's copy: same ID and chats, but NO keys or sessions of this phone (it makes its own)
-    const st = structuredClone(S); st.me = { ...st.me, dev: d, fresh: true }; st.spks = []; st.sessions = {}; st.outbox = []; st.sched = []; st.reminders = [];
+    const st = structuredClone(S); st.me = { ...st.me, dev: d, fresh: true }; delete st.me.mkPriv; st.spks = []; st.sessions = {}; st.outbox = []; st.sched = []; st.reminders = []; // the main-phone key stays on this phone
     const backup = "GHOST3:" + btoa(toB64Blob(await sealVault(st)));
     const k = rand(32), iv = rand(12), ck = await subtle.importKey("raw", k, { name: "AES-GCM" }, false, ["encrypt"]);
     const blob = b64(concat(iv, await aesEnc(ck, iv, enc.encode(backup), enc.encode("gc-move"))));
@@ -3815,6 +3929,9 @@ async function tryResume() {
   if (!RESUME_OK()) return null;
   let r = null; try { r = await IDB_RAW.get("resume"); } catch {}
   if (r && !(+r.until > Date.now())) { await clearResume(); return null; } // tidy up an expired key even when this tab can't use it
+  const nav = (performance.getEntriesByType && performance.getEntriesByType("navigation")[0]) || {};
+  if (nav.type && nav.type !== "reload" && !SS.get("rz_go")) return null; // only a refresh (or our own reload) skips the passcode
+  SS.del("rz_go");
   const t = SS.get("rz_tab"); if (!t) return null;
   if (!r || !r.k) return null;
   if (!(+r.until > Date.now())) { await clearResume(); return null; }
@@ -3885,7 +4002,8 @@ setInterval(() => { if (WIN.live && S && !document.hidden) saveResume(); }, 60e3
 // The Work dashboard gets its own window on computers, next to your chats
 function openDash(tab) {
   if (SS.get("rz_dashwin") || !resumeOn() || !wdWide() || !WIN.ch) return workDash(tab);
-  const w = window.open("/app#dash=" + (tab || "overview"), "rzdash", "popup,width=1320,height=880");
+  SS.set("rz_go", "1"); // the window we open ourselves gets a copy of this tab's session, so it opens unlocked; a link pasted into a new tab doesn't
+  const w = window.open("/app#dash=" + (tab || "overview"), "rzdash", "popup,width=1320,height=880"); SS.del("rz_go");
   if (!w) { toast("Your browser blocked the new window, so the dashboard opens here"); return workDash(tab); }
   closeModal(); try { w.focus(); } catch {}
 }
@@ -3904,6 +4022,7 @@ window.addEventListener("pagehide", () => { if (S && !WIN.passive && !WIN.leavin
 $("#unlock-form").onsubmit = async (e) => {
   e.preventDefault();
   const btn = $("#unlock-btn"), pass = $("#unlock-pass").value, viaBio = bioTry; bioTry = false;
+  if (!viaBio && pass.length < 4) return err("#unlock-err", "Type your passcode first."); // an empty or tiny entry never counts as a wrong try (RZ-3D133D)
   btn.disabled = true; err("#unlock-err", ""); btn.textContent = BUILTIN_CRYPTO ? "Unlocking… (up to ~10 s on iPhone)" : "Unlocking…";
   // try both slots at once: same time and same work whichever one (if any) opens
   const [a, b, duress] = await Promise.all([
@@ -3993,6 +4112,8 @@ let memConsent = null; // when the browser blocks storage, /signin hands consent
 (function () {
   const q = new URLSearchParams(location.search), c = q.get("c"), m = c && c.match(/^([\w-]{1,20})\.(\d{10,14})$/);
   if (!m) return;
+  // only a hand-over made moments ago by our own sign-in page counts (RZ-E6CBB6): the current notice, and a fresh time
+  if (m[1] !== NOTICE_V || !(+m[2] > Date.now() - 15 * 60e3 && +m[2] < Date.now() + 2 * 60e3) || (document.referrer && new URL(document.referrer).origin !== location.origin)) { q.delete("c"); history.replaceState(null, "", location.pathname + (q.toString() ? "?" + q : "") + location.hash); return; }
   memConsent = { v: m[1], ts: +m[2], via: "web" };
   if (!LS.get("consent")) LS.set("consent", JSON.stringify(memConsent));
   q.delete("c"); history.replaceState(null, "", location.pathname + (q.toString() ? "?" + q : "") + location.hash);
@@ -4215,7 +4336,12 @@ async function redeem(code, preset) {
   // A Work code needs an organisation key; we always offer one (a Plus code simply ignores it).
   let kp = null, orgPub = S.org && S.org.role === "admin" ? S.org.pub : null;
   if (!orgPub) { kp = await subtle.generateKey(ECDSA, true, ["sign", "verify"]); orgPub = b64(new Uint8Array(await subtle.exportKey("raw", kp.publicKey))); }
-  let r; try { r = await wsAsk("redeem", { code, org: orgPub, cur: S.plan && S.plan.pass }, "redeemed"); } catch (e) { return e.message; }
+  const coadmin = !!(S.org && S.org.role === "admin" && S.org.admin !== S.me.id); // the server refuses Work codes before spending them
+  let r; try { r = await wsAsk("redeem", { code, org: orgPub, cur: S.plan && S.plan.pass, ...(coadmin ? { coadmin: true } : {}), ...(preset && preset.force ? { force: true } : {}) }, "redeemed"); } catch (e) { return e.message; }
+  if (r.plusOnWork && !(preset && preset.force)) { // a Plus code on a Work plan: only if they really mean it
+    return new Promise((res) => modal("Use this Plus code anyway?", `<p>${esc(r.error)}</p><p class="small muted">If you use it, your Work plan is replaced by Plus and your organisation's seats stop.</p>`,
+      [["Keep it unused", () => res("Code not used")], ["Replace Work with Plus", async () => res(await redeem(code, { ...(preset || {}), force: true })), "danger"]]));
+  }
   if (r.error || !r.pass) return r.error || "Couldn't redeem";
   const was = S.plan && S.plan.pass;
   S.plan = { pass: r.pass, at: Date.now() };
@@ -4358,6 +4484,7 @@ async function makeAdmin(id, on) {
   persist();
   orgLog(on ? "admin+" : "admin-", id, m.name);
   try { await post(await ensurePeer(id), on ? { k: "org", op: "admin", mid: rid(), key: o.key, pub: o.pub, pass: S.plan.pass, members: o.members, admins: o.admins, policy: o.policy, dir: o.dir, ann: o.ann || null, oname: o.name, log: o.log, logFrom: o.logFrom } : { k: "org", op: "unadmin", mid: rid() }); } catch {}
+  if (!on) await orgRekey();
   await orgBroadcast(); await orgSyncAnn(); adminSync(); toast(on ? `${m.name || id} is now an admin` : "Admin removed"); orgDialog();
 }
 function bulkInviteDialog() {
@@ -4394,7 +4521,7 @@ function orgReport() {
 // place, the office rules, who had access and when access ended. It never contains messages, chat names or who
 // talked to whom (Raazdar doesn't have that). Signed with the organisation's key; anyone can check it in the app.
 const ORG_LOG_MAX = 3000;
-const ORG_EVENTS = { created: "Organisation set up", named: "Organisation named", renamed: "Organisation renamed", rules: "Office rules changed", invited: "Invited", joined: "Joined", declined: "Declined the invite", left: "Left", removed: "Removed: access ended at once", erased: "Raazdar erased on a lost phone", "admin+": "Made an admin", "admin-": "Admin rights removed", renewed: "Raazdar Work renewed", link: "Team join link made", linkoff: "Team join link cancelled" };
+const ORG_EVENTS = { created: "Organisation set up", named: "Organisation named", renamed: "Organisation renamed", rules: "Office rules changed", invited: "Invited", joined: "Joined", declined: "Declined the invite", left: "Left", removed: "Removed: access ended at once", erased: "Raazdar erased on a lost phone", "admin+": "Made an admin", "admin-": "Admin rights removed", renewed: "Raazdar Work renewed", rekeyed: "Firm key changed", link: "Team join link made", linkoff: "Team join link cancelled" };
 function orgSeedLog() { // first use: rebuild what the console already knows
   const o = S && S.org; if (!o || o.log) return;
   o.log = []; o.logFrom = Date.now();
@@ -4702,8 +4829,10 @@ async function orgRemove(id) {
   const m = S.org.members[id]; if (!m) return;
   try { await revokeSeat(m.cid); } catch (e) { return toast("Couldn't remove: " + e.message); }
   orgLog("removed", id, m.name);
-  if ((S.org.admins || []).includes(id)) S.org.admins = S.org.admins.filter((x) => x !== id);
+  const wasAdmin = (S.org.admins || []).includes(id);
+  if (wasAdmin) S.org.admins = S.org.admins.filter((x) => x !== id);
   delete S.org.members[id]; delete S.org.dir[id];
+  if (wasAdmin && isOwner()) await orgRekey();
   try { await post(await ensurePeer(id), { k: "org", op: "remove", mid: rid() }); } catch {}
   sysMsg(id, `🏢 Removed from ${S.org.name}`); persist(); await orgBroadcast(); await orgSyncAnn(); adminSync(); if (current) renderMessages(); renderList();
   if (!$("#modal").classList.contains("hidden")) orgDialog();
@@ -4713,6 +4842,21 @@ async function orgBroadcast() { // send directory + rules to everyone who joined
   adminSync();
   const body = { k: "org", op: "dir", org: { id: S.org.id, name: S.org.name, owner: S.org.admin }, admins: S.org.admins || [], policy: S.org.policy, dir: S.org.dir, ann: S.org.ann || null };
   await Promise.all(Object.entries(S.org.members).filter(([, m]) => m.state === "active").map(async ([id]) => { try { await post(await ensurePeer(id), { ...body, mid: rid() }); } catch {} }));
+}
+// A removed admin still holds the firm's key. The owner's app therefore gives the firm a NEW key right away: the server
+// re-issues the Work pass for it and stops accepting the old one, every colleague gets a fresh seat certificate, and
+// the remaining admins get the new key (RZ-821609).
+async function orgRekey() {
+  const o = S.org; if (!o || !isOwner() || !S.plan || !S.plan.pass || S.plan.pass.tier !== "work") return false;
+  const kp = await subtle.generateKey(ECDSA, true, ["sign", "verify"]), npub = b64(new Uint8Array(await subtle.exportKey("raw", kp.publicKey)));
+  const osig = b64(new Uint8Array(await subtle.sign(SIG, await orgKeyObj(), enc.encode(`rzrekey1|${o.id}|${npub}`))));
+  const r = await wsAsk("orgrekey", { pass: S.plan.pass, npub, osig }, "orgrekeyed").catch(() => ({ error: "offline" }));
+  if (r.error || !r.pass) { toast("Couldn't change the firm's key. Try removing the admin again when online."); return false; }
+  S.plan = { pass: r.pass, at: Date.now() }; o.pub = npub; o.key = await subtle.exportKey("jwk", kp.privateKey); o.id = await orgIdOf(npub);
+  orgLog("rekeyed", null, "new firm key after an admin left"); persist(); sendPass();
+  await orgRenewAll();
+  for (const id of o.admins || []) { const m = o.members[id]; if (m && m.state === "active") try { await post(await ensurePeer(id), { k: "org", op: "admin", mid: rid(), key: o.key, pub: o.pub, pass: S.plan.pass, members: o.members, admins: o.admins, policy: o.policy, dir: o.dir, ann: o.ann || null, oname: o.name, log: o.log, logFrom: o.logFrom }); } catch {} }
+  return true;
 }
 async function orgRenewAll() { // a renewed Work pass: send everyone a fresh seat certificate
   orgLog("renewed", null, `until ${fmtDate(+S.plan.pass.exp)} · ${S.plan.pass.seats || 1} seats`);
@@ -4727,7 +4871,7 @@ async function orgSyncAnn() { // the announcement channel always holds every col
   const want = [S.me.id, ...Object.entries(o.members).filter(([, m]) => m.state === "active").map(([id]) => id)];
   const gone = g.members.filter((x) => !want.includes(x));
   const admins = [o.admin, ...(o.admins || [])].filter((x) => want.includes(x));
-  if (gone.length || want.some((x) => !g.members.includes(x)) || String(g.admins) !== String(admins)) { g.members = want; g.admins = admins; g.name = "📢 " + o.name; persist(); if (g.admin === S.me.id) await pushGroupState(g, gone); }
+  if (gone.length || want.some((x) => !g.members.includes(x)) || String(g.admins) !== String(admins)) { g.members = want; g.admins = admins; g.name = "📢 " + o.name; persist(); if (g.admin === S.me.id || isOwner()) await pushGroupState(g, gone); }
 }
 async function orgAnnouncements() {
   const o = S.org;
@@ -4773,7 +4917,7 @@ async function onOrgMsg(from, c, body) { // incoming {k:"org"} messages
   if (op === "adminsync" && o && o.role === "admin" && isOrgAdmin(from) && from !== S.me.id) { // another admin changed something
     Object.assign(o, { members: body.members || o.members, admins: isOwner() ? o.admins : body.admins || o.admins, policy: okOrgPolicy(body.policy), dir: okDir(body.dir), ann: body.ann || o.ann, name: String(body.oname || o.name).slice(0, 40), ...(body.pass && !isOwner() ? { pass: body.pass } : {}) });
     o.log = mergeLog(o.log, body.log); if (+body.logFrom) o.logFrom = Math.min(+o.logFrom || Infinity, +body.logFrom);
-    persist(); renderList(); return;
+    persist(); renderList(); orgSyncAnn().catch(() => {}); return; // a colleague removed by another admin leaves the channel too (RZ-7F38AA)
   }
   if (o && o.admin !== S.me.id && isOrgAdmin(from)) {
     if (op === "dir" && o.role === "member") { o.name = cleanName((body.org && body.org.name) || o.name, 40); o.policy = okOrgPolicy(body.policy); o.dir = okDir(body.dir); o.admins = Array.isArray(body.admins) ? body.admins.filter((x) => ID_RE.test(x)).slice(0, 20) : o.admins; o.ann = typeof body.ann === "string" && GID_RE.test(body.ann) ? body.ann : null; persist(); renderList(); if (current) renderMessages(); return; }
@@ -4783,7 +4927,10 @@ async function onOrgMsg(from, c, body) { // incoming {k:"org"} messages
     }
     if (op === "unadmin" && from === o.admin) { o.role = "member"; delete o.key; delete o.members; sysMsg(from, `🏢 You're no longer an admin of ${o.name}`); persist(); renderList(); return; }
     if (op === "adminsync" && o.role === "admin") { Object.assign(o, { members: body.members || o.members, admins: body.admins || o.admins, policy: okOrgPolicy(body.policy), dir: okDir(body.dir), ann: body.ann || o.ann, name: String(body.oname || o.name).slice(0, 40), ...(body.pass ? { pass: body.pass } : {}) }); o.log = mergeLog(o.log, body.log); if (+body.logFrom) o.logFrom = Math.min(+o.logFrom || Infinity, +body.logFrom); persist(); return; }
-    if (op === "renew" && body.cert && body.cert.id === S.me.id) { o.pass = body.pass; o.cert = body.cert; o.csig = body.csig; persist(); sendPass(); return; }
+    if (op === "renew" && body.cert && body.cert.id === S.me.id) {
+      if (from === o.admin && body.pass && typeof body.pass.org === "string" && body.pass.org !== o.pub) { o.pub = body.pass.org; o.id = await orgIdOf(body.pass.org); } // the firm got a new key
+      o.pass = body.pass; o.cert = body.cert; o.csig = body.csig; persist(); sendPass(); return;
+    }
     if (o.role === "admin" && o.members && o.members[from]) {} // a co-admin also handles replies from colleagues (below)
     else if (!["remove", "wipe"].includes(op)) return;
     if (op === "remove") return orgLeftLocally("Your organisation removed you");
@@ -4921,6 +5068,7 @@ function teamLinkDialog(d) {
 }
 async function teamApprove(id, r) {
   const o = S.org, l = o.links && Object.hasOwn(o.links, String(r.t || "")) ? o.links[r.t] : null;
+  if (S.contacts[id]) S.contacts[id].request = false; // approved: no longer a stranger
   if (seatsUsed() >= seatsTotal()) { try { await post(await ensurePeer(id), { k: "org", op: "joinno", mid: rid(), why: "The organisation has no free seats. Ask the admin" }); } catch {} return; }
   if (l) { l.used++; }
   const c = S.contacts[id]; if (c) { c.request = false; if (!c.customName && r.name) c.customName = r.name; }
@@ -4937,7 +5085,7 @@ async function onJoinRequest(from, c, body) { // admin's app: someone tapped our
   if (l.used + Object.values(o.joinReqs || {}).filter((x) => x.t === body.t).length >= l.max) return no("This join link has been used by as many people as it allows. Ask for a new one");
   if (seatsUsed() >= seatsTotal()) return no("The organisation has no free seats. Ask the admin");
   const r = { t: body.t, name: cleanName(body.name, 30), wipe: !!body.wipe, at: now };
-  if (l.approve) { o.joinReqs = o.joinReqs || {}; o.joinReqs[from] = r; c.request = false; sysMsg(from, `🏢 ${r.name || "Someone"} asked to join ${o.name} with your link`); persist(); renderList(); notify(`${r.name || "Someone"} asked to join ${o.name}`); return; }
+  if (l.approve) { o.joinReqs = o.joinReqs || {}; o.joinReqs[from] = r; sysMsg(from, `🏢 ${r.name || "Someone"} asked to join ${o.name} with your link`); persist(); renderList(); notify(`${r.name || "Someone"} asked to join ${o.name}`); return; }
   await teamApprove(from, r);
 }
 
@@ -5203,6 +5351,9 @@ async function onGroupCallSignal(from, b) {
   const g = (S.groups || {})[b.gid]; if (!g || !g.members.includes(from) || !g.members.includes(S.me.id) || typeof b.id !== "string") return;
   if (b.t === "ring") {
     if (Date.now() - (+b.ts || 0) > 60000) return;
+    // the same rules as one-to-one calls: a group from someone you haven't accepted, a muted group, or a non-admin in an
+    // announcement channel never rings (RZ-9E0FDF, RZ-063DF8)
+    if (g.request || isMuted(g) || (g.ann && from !== g.admin && !(g.admins || []).includes(from))) { sysMsg(g.gid, `🔕 Silenced a group ${b.video ? "video" : "voice"} call from ${memberName(from)}`); persist(); if (current === g.gid) renderMessages(); return; }
     if (gcall || call || !CALL_OK()) { sysMsg(g.gid, `📞 Missed group ${b.video ? "video" : "voice"} call from ${memberName(from)}`); persist(); renderList(); if (current === g.gid) renderMessages(); return; }
     gcall = { gid: g.gid, id: b.id, video: !!b.video, stream: null, peers: new Map(), joined: new Set([from]), out: false, t0: 0, from, pq: okShieldKey(b.pq) ? b.pq : "" };
     showGroupCall(`${memberName(from)} is calling the group`, true); ringStart(); notify("Incoming group call");

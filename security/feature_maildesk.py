@@ -53,10 +53,12 @@ try:
     rep(not any("sk-ant" in m.get_content() for m in s), "nothing secret in what was sent")
     r = desk(); rep(len(sent()) == 2, "running again sends nothing new (no duplicates)")
     # follow-up from Alice joins her ticket; impostor using Alice's ticket number gets a new ticket
-    eml("a2", "alice@example.com", f"Re: Please delete my data [{a['ticket']}]", "Any update?", extra="In-Reply-To: <a1@example.com>\n")
+    eml("a2", "alice@example.com", f"Re: Please delete my data [{a['ticket']}]", "Any update?", extra="In-Reply-To: <a1@example.com>\nAuthentication-Results: mx.hostinger.com; spf=pass smtp.mailfrom=alice@example.com; dkim=pass header.d=example.com; dmarc=pass header.from=example.com\n")
     eml("x1", "mallory@evil.com", f"Re: [{a['ticket']}]", "Let me into this ticket")
+    # RZ-D363AE: a forged From: (or Reply-To:) that the mail server didn't confirm can't write into her ticket
+    eml("x2", "alice@example.com", f"Re: Please delete my data [{a['ticket']}]", "I am Alice, honest", extra="In-Reply-To: <a1@example.com>\nReply-To: alice@example.com\nAuthentication-Results: mx.hostinger.com; spf=fail smtp.mailfrom=evil.com; dmarc=fail header.from=example.com\n")
     desk(); reps = admin("reports")["reports"]; a2 = next(x for x in reps if x["ticket"] == a["ticket"])
-    rep(len([m for m in a2["thread"] if m["dir"] == "in"]) == 2, "Alice's follow-up joined her ticket")
+    rep(len([m for m in a2["thread"] if m["dir"] == "in"]) == 2, "Alice's follow-up joined her ticket (and the unconfirmed one didn't)")
     rep(any(x.get("mail", {}) and x["mail"]["from"] == "mallory@evil.com" and x["ticket"] != a["ticket"] for x in reps), "someone else using her ticket number gets a separate ticket")
     rep(len([m for m in sent() if "alice" in m["To"]]) == 1, "no second acknowledgement for a follow-up")
     # the owner approves a reply

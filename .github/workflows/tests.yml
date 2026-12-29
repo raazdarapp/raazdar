@@ -10,6 +10,8 @@ jobs:
   server-attacks:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      ONION_PORT: "0" # each test server here has its own port; the Tor port (PORT+1) would collide with the next one
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -32,7 +34,7 @@ jobs:
           if grep -q "\[FAIL\]" result.txt; then echo "::error::A security test failed"; exit 1; fi
       - name: Upload allowance holds for chunked and parallel uploads (bug bounty regression)
         run: |
-          FREE_BLOB=1048576 FREE_DAILY=5242880 BLOB_TOTAL=31457280 LIC_DIR=$(mktemp -d) PORT=4001 node server.js > /tmp/q.log 2>&1 &
+          FREE_BLOB=1048576 FREE_DAILY=5242880 BLOB_TOTAL=62914560 LIC_DIR=$(mktemp -d) PORT=4001 node server.js > /tmp/q.log 2>&1 &
           sleep 3
           PORT=4001 python security/feature_blob_quota.py | tee q.txt
           if grep -q "^FAIL" q.txt; then echo "::error::Upload allowance can be bypassed"; exit 1; fi
@@ -80,6 +82,12 @@ jobs:
         run: PORT=4007 python security/feature_bounty_rz_b4eee3.py
       - name: Mail Desk (emails become tickets, no loops, nothing sent without the owner)
         run: PORT=4008 python security/feature_maildesk.py
+      - name: Half-sent messages can't fill the memory (RZ-ABCE40)
+        run: |
+          INFLIGHT_MAX=20971520 LIC_DIR=$(mktemp -d) PORT=4011 node server.js > /tmp/if.log 2>&1 &
+          sleep 3
+          PORT=4011 python security/feature_inflight_budget.py | tee if.txt
+          if grep -q "^FAIL" if.txt; then echo "::error::Half-sent message regression"; exit 1; fi
       - name: Fuzz the server (hostile and random messages)
         run: |
           python security/fuzz_server.py 3999 4000 | tee fuzz.txt

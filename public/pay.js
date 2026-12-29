@@ -20,6 +20,10 @@
   if (saved && saved.code) return show(saved.code, saved.fp);
   fetch("/api/vkeys").then(function (r) { return r.json(); }).then(function (keys) {
     var key = keys[plan]; if (!key) throw new Error("no key");
+    // the key this browser saw before must not change (RZ-7E0F78, RZ-4E57B9): a different key per buyer could make a code recognisable
+    var pin = null; try { pin = localStorage.getItem("rzvk:" + plan); } catch (e) {}
+    if (pin && pin !== key.fp) throw new Error("Raazdar's signing key for this plan is different from the one this browser saw before, so we stopped before making your code.");
+    try { if (!pin) localStorage.setItem("rzvk:" + plan, key.fp); } catch (e) {}
     var st = V.blind(plan, rand);
     return fetch("/api/issue", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref: ref, B: st.B }) })
       .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || "error"); return j; }); })
@@ -28,5 +32,5 @@
         try { localStorage.setItem("rzcode:" + ref, JSON.stringify({ code: code, fp: key.fp })); } catch (e) {}
         show(code, key.fp);
       });
-  }).catch(function (e) { fail(String(e && e.message || "Something went wrong.") === "This order's code was already issued" ? "This order's code was already made in another browser tab or device." : "We couldn't make your code."); });
+  }).catch(function (e) { var m = String(e && e.message || "Something went wrong."); fail(m === "This order's code was already issued" ? "This order's code was already made in another browser tab or device." : /signing key/.test(m) ? m : "We couldn't make your code."); });
 })();

@@ -85,6 +85,9 @@ class MainActivity : Activity() {
         if (intent == null) return
         val w = intent.getStringExtra(WakeService.EXTRA) ?: return
         intent.removeExtra(WakeService.EXTRA)
+        // Only our own notification may say "answer": it targets MainActivity itself, which other apps and web links
+        // can't reach (they arrive through the exported aliases, LinkTarget/ShareTarget/LauncherGhost). RZ-19F12E, RZ-CB3DE9
+        if (intent.component?.className != MainActivity::class.java.name) return
         if (w != "call" && w != "answer" && w != "msg") return
         pendingWake = w
         if (w != "msg" && Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(true); setTurnScreenOn(true) } // answer from the lock screen

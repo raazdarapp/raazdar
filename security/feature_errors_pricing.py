@@ -21,7 +21,7 @@ async def main():
     rep(await pg.evaluate("!localStorage.getItem('errs') && !Object.keys(localStorage).some(k=>/err/i.test(k))"),"Errors never saved to storage")
     await pg.evaluate("helpDialog()"); await pg.click("#h-problem")
     pre=await pg.evaluate("document.querySelector('#pb-pre').textContent")
-    rep("7.14.1" in pre and "app.js:4242" in pre and await pg.evaluate("S.me.id") not in pre,"Details preview: version + error, no ID",pre.replace("\n"," | ")[:120])
+    rep((await pg.evaluate("APP_VER")).split(" ")[-1] in pre and "app.js:4242" in pre and await pg.evaluate("S.me.id") not in pre,"Details preview: version + error, no ID",pre.replace("\n"," | ")[:120])
     await pg.fill("#pb-what","The send button did nothing when I tapped it twice")
     await pg.click("#modal-actions button:has-text('Send')")
     ok=False

@@ -4,6 +4,10 @@ from playwright.async_api import async_playwright
 L="http://localhost:3999"; P="river lamp mango seven"
 CONSENT="if(location.pathname==='/signin'){location.replace('/app?c=2026-11.'+Date.now()+(location.search?'&'+location.search.slice(1):'')+location.hash)}"
 R=[]
+async def unlock_if_asked(pg): # since 7.17 only a refresh keeps the app unlocked (RZ-49EE8A); opening a link asks for the passcode
+    try: await pg.wait_for_selector("#unlock-pass", state="visible", timeout=8000)
+    except Exception: return
+    await pg.fill("#unlock-pass", P); await pg.click("#unlock-btn")
 def rep(ok,t,ev=""): R.append(bool(ok)); print(("PASS" if ok else "FAIL"),t,ev)
 async def until(pg,expr,arg=None,t=30000):
     for _ in range(t//250):
@@ -27,7 +31,7 @@ async def main():
     await until(B,"g=>!!(S.groups||{})[g]",gid)
     await A.evaluate("g=>{groupLinkMake(S.groups[g])}",gid); url=await A.input_value("#gl-url"); await A.evaluate("closeModal()")
     rep("#grp=" in url and "Ghar" not in url,"Admin gets an invite link without the group's name in it",url[:60])
-    pg=C; await pg.goto(L+"/"); await pg.goto(url.replace("https://raazdar.app",L))
+    pg=C; await pg.goto(L+"/"); await pg.goto(url.replace("https://raazdar.app",L)); await unlock_if_asked(pg)
     ok=await until(pg,"()=>document.querySelector('#modal:not(.hidden)')&&/Join a group/.test(document.querySelector('#modal').textContent)",None,20000)
     rep(ok,"Tapping the link asks 'Join a group?'")
     await pg.click("#modal-actions button:has-text('Join')")
@@ -38,7 +42,7 @@ async def main():
     rep(await until(B,"g=>msgs(g).some(m=>m.text==='namaste sab')",gid),"New member's message reaches the others")
     # cancel the link, then someone else tries
     await A.evaluate("g=>{S.groups[g].links={};persist()}",gid)
-    pd=D; await pd.goto(L+"/"); await pd.goto(url.replace("https://raazdar.app",L))
+    pd=D; await pd.goto(L+"/"); await pd.goto(url.replace("https://raazdar.app",L)); await unlock_if_asked(pd)
     await until(pd,"()=>document.querySelector('#modal:not(.hidden)')&&/Join a group/.test(document.querySelector('#modal').textContent)",None,20000)
     await pd.click("#modal-actions button:has-text('Join')")
     await pd.wait_for_timeout(6000)

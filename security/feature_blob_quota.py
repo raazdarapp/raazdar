@@ -1,6 +1,6 @@
 # Bug bounty regression (Dec 2026): large-file uploads must respect the daily allowance and the shared store,
 # even with chunked bodies (no Content-Length) and many uploads in parallel. Run the server with small limits:
-#   FREE_BLOB=1048576 FREE_DAILY=5242880 BLOB_TOTAL=31457280 node server.js
+#   FREE_BLOB=1048576 FREE_DAILY=5242880 BLOB_TOTAL=62914560 node server.js
 import json, os, sys, time, threading, http.client
 import websocket
 PORT = int(os.environ.get("PORT", "3999")); HOST = "127.0.0.1"

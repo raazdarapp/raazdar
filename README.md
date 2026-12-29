@@ -84,7 +84,7 @@ Tested:
 | **Quantum-safe encryption** | Every message is also locked with ML-KEM-768 (NIST FIPS 203) alongside P-384. Traffic recorded today stays locked even against future quantum computers. An attacker has to break both locks. |
 | **🎭 Decoy account** | A second passcode opens a separate, fully working account. The device always holds two encrypted "slots" of the same size, so nobody can tell whether the second slot is a hidden account or random noise. Stronger than a duress wipe, because a freshly wiped app looks suspicious and a normal-looking account doesn't. |
 | **📡 Cover traffic** | At random moments the app sends dummy messages that look identical to real ones on the network. Someone watching can't tell when you're actually chatting. |
-| **📷 Photos, with hidden data removed** | Every photo is redrawn before sending, which strips GPS location, phone model and time stamps. Tested on a photo containing GPS and a phone model: none of it survived. |
+| **📷 Photos, with hidden data removed** | Every photo is redrawn before sending, which strips GPS location, phone model and time stamps. A JPEG sent as a file has its EXIF/XMP blocks removed without re-encoding. Other files are sent exactly as they are. Tested on a photo containing GPS and a phone model: none of it survived. |
 | **View-once photos** | The photo is destroyed after it's opened. |
 | **Daily key rotation** | Prekeys now rotate every 24 h instead of 48 h. |
 

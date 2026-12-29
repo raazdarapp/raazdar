@@ -60,12 +60,24 @@ tok = base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=")
 for vid in ("__proto__", "constructor", "toString"):
     s, _ = post("/api/legacy", {"token": tok, "vid": vid, "action": "checkin"}); rep(s == 404, f"legacy vid {vid} -> 404", s)
 # 3. total size and rate limits
+uid, sk, _ = new_user() # a fresh ID: the one above has used up its upload tokens
 blob = lambda n: base64.b64encode(os.urandom(n)).decode()[:n]
-s, b = post("/api/legacy", {"token": tok, "action": "put", "every": 30, "items": [{"to": uid, "blob": blob(90000)}, {"to": uid, "blob": blob(90000)}]}); rep(s == 200, "vault 1 stored", s); vid = b.get("vid")
+# since 29 Dec 2026 (RZ-BB0E7E) storing a letter needs a one-time token from a signed-in ID, and each ID keeps one vault
+def ltok(u, k):
+    w = websocket.create_connection(f"ws://{HOST}:{PORT}/ws", timeout=5); n = json.loads(w.recv())["nonce"]
+    w.send(json.dumps({"t": "auth", "id": u, "sig": b64(sign(k, ("gc2-auth:" + n).encode()))})); w.recv()
+    w.send(json.dumps({"t": "uptoken", "kind": "legacy"}))
+    while True:
+        m = json.loads(w.recv())
+        if m.get("t") == "uptoken": w.close(); return {"X-Upload-Token": m.get("token", "")}
+s, _ = post("/api/legacy", {"token": tok, "action": "put", "every": 30, "items": [{"to": uid, "blob": blob(100)}]}); rep(s == 401, "storing a letter without a signed-in token is refused", s)
+s, b = post("/api/legacy", {"token": tok, "action": "put", "every": 30, "items": [{"to": uid, "blob": blob(90000)}, {"to": uid, "blob": blob(90000)}]}, ltok(uid, sk)); rep(s == 200, "vault 1 stored", s); vid = b.get("vid")
+s, _ = post("/api/legacy", {"token": base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("="), "action": "put", "every": 30, "items": [{"to": uid, "blob": blob(100)}]}, ltok(uid, sk)); rep(s == 409, "one vault per ID", s)
+others = [new_user() for _ in range(4)]
 tok2 = base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=")
-s, _ = post("/api/legacy", {"token": tok2, "action": "put", "every": 30, "items": [{"to": uid, "blob": blob(90000)}]}); rep(s == 503, "store full -> refused", s)
-s, _ = post("/api/legacy", {"token": tok, "vid": vid, "action": "put", "every": 30, "items": [{"to": uid, "blob": blob(1000)}]}); rep(s == 200, "owner can shrink own vault", s)
-codes = [post("/api/legacy", {"token": base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("="), "action": "put", "every": 30, "items": [{"to": uid, "blob": blob(100)}]})[0] for _ in range(3)]
+s, _ = post("/api/legacy", {"token": tok2, "action": "put", "every": 30, "items": [{"to": uid, "blob": blob(90000)}]}, ltok(others[0][0], others[0][1])); rep(s == 503, "store full -> refused", s)
+s, _ = post("/api/legacy", {"token": tok, "vid": vid, "action": "put", "every": 30, "items": [{"to": uid, "blob": blob(1000)}]}, ltok(uid, sk)); rep(s == 200, "owner can shrink own vault", s)
+codes = [post("/api/legacy", {"token": base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("="), "action": "put", "every": 30, "items": [{"to": uid, "blob": blob(100)}]}, ltok(o[0], o[1]))[0] for o in others[1:4]]
 rep(codes[:2] == [200, 200] and codes[2] == 429, "vault creation rate-limited", codes)
 s, _ = post("/api/legacy", {"token": tok, "vid": vid, "action": "checkin"}); rep(s == 200, "check-in still works when rate-limited", s)
 # 4. lockout doesn't throw out a signed-in owner

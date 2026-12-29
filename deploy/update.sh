@@ -87,6 +87,13 @@ systemctl daemon-reload
 systemctl restart ghostchat
 systemctl is-enabled --quiet raazdar-demo 2>/dev/null && systemctl restart raazdar-demo || true # the private demo server, if installed
 sleep 2
+# Tor gets its own local port (3001), so onion visitors can't pass themselves off as coming through Caddy (Dec 2026 fix)
+if [ -f /etc/tor/torrc ] && grep -q "^HiddenServicePort 80 127.0.0.1:3000" /etc/tor/torrc && curl -fsS -m 5 -o /dev/null http://127.0.0.1:3001/api/status; then
+  cp -a /etc/tor/torrc /etc/tor/torrc.before-onion-port
+  sed -i 's#^HiddenServicePort 80 127.0.0.1:3000#HiddenServicePort 80 127.0.0.1:3001#' /etc/tor/torrc
+  if tor --verify-config -f /etc/tor/torrc >/dev/null 2>&1 && (systemctl reload tor 2>/dev/null || systemctl restart tor); then echo "✅ Onion service moved to its own local port"
+  else cp -a /etc/tor/torrc.before-onion-port /etc/tor/torrc; echo "⚠️  Couldn't move the onion service to port 3001; left it as it was"; fi
+fi
 # Post-quantum HTTPS: Caddy 2.10 and newer offer the hybrid X25519MLKEM768 key exchange to browsers by default.
 if command -v caddy >/dev/null; then
   CV=$(caddy version 2>/dev/null | grep -oE '^v?[0-9]+\.[0-9]+' | tr -d v)

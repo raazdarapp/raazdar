@@ -92,6 +92,17 @@ def html_to_text(h):
     return re.sub(r"&nbsp;", " ", re.sub(r"&amp;", "&", re.sub(r"&lt;", "<", re.sub(r"&gt;", ">", h))))
 
 
+def sender_verified(msg, sender):
+    """True when the receiving mail server says the From address really sent this (DMARC pass, or DKIM/SPF pass for that
+    domain). Only then may a mail add to an existing ticket (RZ-D363AE)."""
+    dom = sender.rsplit("@", 1)[-1] if "@" in sender else ""
+    for h in msg.get_all("Authentication-Results") or []:
+        h = str(h).lower()
+        if "dmarc=pass" in h and (not dom or dom in h): return True
+        if dom and (re.search(r"dkim=pass[^;]*header\.[di]=@?" + re.escape(dom), h) or re.search(r"spf=pass[^;]*smtp\.mailfrom=[^;\s]*@?" + re.escape(dom), h)): return True
+    return False
+
+
 def skip_reason(msg):
     frm = email.utils.parseaddr(msg.get("Reply-To") or msg.get("From") or "")[1].lower()
     subj = str(msg.get("Subject") or "")
@@ -247,7 +258,8 @@ def run(check=False):
             mid = (msg.get("Message-ID") or "").strip() or hashlib.sha256(raw[:4096]).hexdigest()
             key = hashlib.sha256(mid.encode()).hexdigest()[:24]
             if key in S["done"]: continue
-            when = email.utils.parsedate_to_datetime(msg.get("Date")).timestamp() if msg.get("Date") else NOW
+            try: when = email.utils.parsedate_to_datetime(msg.get("Date")).timestamp() if msg.get("Date") else NOW
+            except Exception: when = NOW   # a malformed Date header must not stop the whole inbox (RZ-B0FC28 #7)
             if not first and when < S.get("started", 0) - 86400: S["done"][key] = NOW; continue
             why = skip_reason(msg)
             name, frm = email.utils.parseaddr(msg.get("Reply-To") or msg.get("From") or "")
@@ -258,7 +270,8 @@ def run(check=False):
             ai = ai_draft(frm, subj, text) or {}
             cat = ai.get("cat") if ai.get("cat") in ("child", "abuse", "scam", "privacy", "security", "bug", "other") else guess_cat(subj + " " + text)
             refs = re.findall(r"<[^>]+>", (msg.get("References") or "") + " " + (msg.get("In-Reply-To") or ""))
-            drop("in", key + ".json", {"from": frm.lower(), "name": name[:80], "subject": subj, "text": text, "msgId": mid, "refs": refs, "date": when * 1000, "cat": cat, "draft": str(ai.get("draft") or "")[:6000]})
+            sender = email.utils.parseaddr(msg.get("From") or "")[1].lower()
+            drop("in", key + ".json", {"from": frm.lower(), "sender": sender, "verified": sender_verified(msg, sender), "name": name[:80], "subject": subj, "text": text, "msgId": mid, "refs": refs, "date": when * 1000, "cat": cat, "draft": str(ai.get("draft") or "")[:6000]})
             res = None
             for _ in range(60):   # Raazdar picks it up within ~5 seconds
                 pr = os.path.join(DESK, "done", key + ".json")

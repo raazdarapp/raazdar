@@ -417,7 +417,7 @@ The outer envelope is encrypted to the recipient with a fresh one-time key. The 
 Messages, files, voice notes and your on-device vault are encrypted with authenticated AES-256. 
 
 ## Memory-only server 
-Our relay keeps no messages, keys or users' IDs on disk. Undelivered envelopes are deleted after 7 days; delivered ones immediately. 
+Our relay keeps no messages, keys or users' IDs on disk. Undelivered envelopes are deleted after 7 days; delivered ones immediately. The exceptions: an ID named in an abuse report you send us (kept with the report, up to 180 days), and a keyed fingerprint of an ID that linked a device or was erased, so a removed device can't bring it back. 
 
 ## Traffic padding & cover noise 
 Messages are padded to fixed sizes and your app sends random dummy traffic, so activity is hard to infer. 

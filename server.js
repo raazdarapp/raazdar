@@ -18,6 +18,9 @@ const subtle = webcrypto.subtle;
 
 const PORT = +process.env.PORT || 3000;
 const HOST = process.env.HOST || "127.0.0.1";           // localhost only: reachable only through Tor
+// Tor's onion service gets its own local port (Dec 2026, RZ-05ABEC/C59CDF/C72C63): requests arriving there come
+// straight from Tor, not through Caddy, so their address headers are never trusted (anyone could write them).
+const ONION_PORT = process.env.ONION_PORT === "0" ? 0 : +process.env.ONION_PORT || PORT + 1;
 const DATA_FILE = process.env.DATA_FILE || "memory";     // "memory" = RAM only, nothing on disk
 const PUBLIC_DIR = path.join(__dirname, "public");
 const MAX_ENV = 6 * 1024 * 1024;             // max size of one sealed envelope (base64): photos ~0.7 MB, files up to 2 MB become ~3.6 MB
@@ -36,6 +39,7 @@ const RAM_MB = Math.round(os.totalmem() / 1048576);
 const MAX_USERS = +process.env.MAX_USERS || Math.max(5000, RAM_MB * 30);              // 1 GB → ~30k IDs
 const MAX_CONNS = +process.env.MAX_CONNS || Math.max(1000, RAM_MB * 4);               // 1 GB → ~4k sockets ≈ 2k phones online
 const GLOBAL_QUEUE_BYTES = +process.env.GLOBAL_QUEUE_BYTES || Math.min(512, Math.round(RAM_MB * 0.15)) * 1024 * 1024;
+const DROP_CONN_BYTES = Math.round(GLOBAL_QUEUE_BYTES / 4);  // one anonymous connection's share for offline recipients
 const DROPS_PER_MIN = +process.env.DROPS_PER_MIN || 120;           // per recipient
 const IDLE_MS = 15 * 60 * 1000;                                    // close silent sockets
 
@@ -108,7 +112,8 @@ const powOk = (sign, pow) => {
   let bits = 0; for (const b of h) { if (b === 0) { bits += 8; continue; } bits += Math.clz32(b) - 24; break; }
   return bits >= powBits();
 };
-let queueBytes = 0; // total bytes waiting in all queues
+let queueBytes = 0, bigBytes = 0; // total bytes waiting in all queues (bigBytes: envelopes over 256 KB)
+const unq = (n) => { queueBytes -= n; if (n > 256 * 1024) bigBytes -= n; };
 const dropRate = new Map(); // recipient -> {t, n}
 const validSpk = (s) => s && typeof s.id === "string" && /^[A-Za-z0-9_-]{4,24}$/.test(s.id) && unb64(s.pub).length === RAW_LEN && unb64(s.kem).length === KEM_LEN && typeof s.sig === "string";
 // prekey = classic P-384 key + post-quantum ML-KEM-768 key (+ ML-KEM-1024 since 7.12), all signed by the identity key
@@ -139,11 +144,12 @@ async function devListOk(signRaw, id, dl) {
   if (!Number.isFinite(+dl.ts) || +dl.ts > Date.now() + 5 * 60e3) return false;
   return verify(signRaw, dl.sig, new TextEncoder().encode(`rzdevs1|${id}|${+dl.ts}|${dl.devs.join(",")}`));
 }
-function dropQueue(addr) { for (const x of db.queue[addr] || []) queueBytes -= x.env.length; delete db.queue[addr]; }
+function dropQueue(addr) { for (const x of db.queue[addr] || []) unq(x.env.length); delete db.queue[addr]; }
 /** Applies a newer signed device list: unknown devices are removed, with their queues and connections. */
 function setDevList(u, id, dl) {
   if (u.dl && +dl.ts < +u.dl.ts) return false; // never roll back to an older list
   u.dl = { ts: +dl.ts, devs: dl.devs.slice(), sig: dl.sig, ...(dsaSigOk(dl.ds) ? { ds: dl.ds } : {}) };
+  if (u.devGone) { u.devGone = u.devGone.filter((d) => dl.devs.includes(d)); if (!u.devGone.length) delete u.devGone; }
   u.devs = u.devs || {};
   for (const d of Object.keys(u.devs)) if (!dl.devs.includes(d)) {
     delete u.devs[d]; dropQueue(id + "." + d);
@@ -152,18 +158,28 @@ function setDevList(u, id, dl) {
   return true;
 }
 const gone = new Map(); // IDs whose owner erased the account: their linked devices may not bring them back (RAM only, 30 days)
+// ---------- main-phone key (Dec 2026 bounty fixes) ----------
+// Linked devices share the identity key, so the identity key alone can't tell the main phone from a laptop that was
+// removed. Once an ID links a device, its main phone registers a second key that is never copied to linked devices.
+// From then on the server requires it to sign in as the main phone and to change the device list, so a removed
+// device can't put itself back. The pin (and an erased ID's tombstone) is kept on disk, keyed by an HMAC of the ID,
+// so it survives restarts; nothing else about the account is stored.
+const hid = (id) => crypto.createHmac("sha256", Buffer.from(plans.mac, "base64")).update("rzmk|" + id).digest("base64url").slice(0, 22);
+const mainKey = (id) => { const v = plans && plans.mk && plans.mk[hid(id)]; return typeof v === "string" ? v : null; };
+const erased = (id) => !!(plans && plans.mk && Array.isArray(plans.mk[hid(id)]));   // [timestamp] = this ID was erased for good
+const devsMsg = (id, dl) => new TextEncoder().encode(`rzdevs1|${id}|${+dl.ts}|${dl.devs.join(",")}`);
 
 setInterval(() => {
   const now = Date.now();
   for (const id of Object.keys(db.queue)) {
-    db.queue[id] = db.queue[id].filter((m) => (m.exp > now ? true : ((queueBytes -= m.env.length), false)));
+    db.queue[id] = db.queue[id].filter((m) => (m.exp > now ? true : (unq(m.env.length), false)));
     if (!db.queue[id].length) delete db.queue[id];
   }
   dropRate.clear();
   for (const [k, t] of lastPush) if (now - t > 60000) lastPush.delete(k); // checklist: memory leak fix
   save();
 }, 10 * 60 * 1000);
-for (const q of Object.values(db.queue)) for (const m of q) queueBytes += m.env.length;
+for (const q of Object.values(db.queue)) for (const m of q) { queueBytes += m.env.length; if (m.env.length > 256 * 1024) bigBytes += m.env.length; }
 
 // ---------- push notifications (opt-in) ----------
 // The push carries NO content and NO sender: it only wakes the phone so it fetches sealed envelopes.
@@ -183,7 +199,7 @@ const validPushUrl = (u) => { try { const x = new URL(u); return x.protocol === 
 // Signing certificates of the official Android app (the APK key; add Google Play's app-signing key here once on Play).
 const ANDROID_CERTS = ["7D:9F:64:47:32:76:9B:E5:71:C2:A0:63:15:16:8A:84:4E:CA:64:34:CA:54:77:7B:28:63:CC:51:D1:13:60:CF"]
   .concat(String(process.env.ANDROID_CERTS || "").split(",").map((x) => x.trim().toUpperCase()).filter((x) => /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(x)));
-const lastPush = new Map();
+const lastPush = new Map(), ringCount = new Map(); setInterval(() => ringCount.clear(), 3600e3).unref();
 // Web push payloads are encrypted for the phone (RFC 8291), so Apple/Google/Mozilla can't read them.
 // The payload is only {"k":"call"} or {"k":"msg"}: never a name, ID or text.
 function pushPayload(keys, obj) {
@@ -204,6 +220,7 @@ function sendPush(id, ring) {
   const u = db.users[id]; if (!u) return;
   const now = Date.now(), k = ring ? id + "!" : id;
   if (now - (lastPush.get(k) || 0) < (ring ? 3000 : 20000)) return; lastPush.set(k, now);
+  if (ring) { const r = ringCount.get(id) || { t: now, n: 0 }; if (now - r.t > 600e3) { r.t = now; r.n = 0; } if (++r.n > 6) { ringCount.set(id, r); return; } ringCount.set(id, r); } // anyone can ask a phone to ring: at most 6 rings per 10 minutes
   wakeSend(u, ring ? "call" : "msg");
   if (!u.push) return;
   try {
@@ -224,7 +241,7 @@ function sendPush(id, ring) {
 // ---------- "Ring when closed" for the Android app, without Google ----------
 // The app keeps one quiet connection open to GET /api/wake/<secret>. When a call or message waits, the
 // server writes one word ("call" or "msg") down it. The server stores only a hash of the secret.
-const WAKE_RE = /^[A-Za-z0-9_-]{32,64}$/, MAX_WAKE = MAX_CONNS;
+const WAKE_RE = /^[A-Za-z0-9_-]{32,64}$/, MAX_WAKE = MAX_CONNS * 2; // wake streams are light (RZ-05DAF9: more room, and phones retry after 60 s, not 10 min)
 const wakeConns = new Map(); // hash -> response
 let wakeIdx = { t: 0, set: new Set() }; // which wake hashes exist, rebuilt at most every 5 s (was: a scan of every ID per request)
 const wakeKnown = (h) => { if (Date.now() - wakeIdx.t > 5000) { const set = new Set(); for (const u of Object.values(db.users)) if (u.wake) set.add(u.wake); wakeIdx = { t: Date.now(), set }; } return wakeIdx.set.has(h); };
@@ -237,7 +254,7 @@ function wakeOpen(req, res, token) {
   if (!WAKE_RE.test(token)) { res.writeHead(404); return res.end(); }
   const h = wakeHash(token);
   if (!wakeKnown(h)) { res.writeHead(404, { "Cache-Control": "no-store" }); return res.end(); }
-  if (wakeConns.size >= MAX_WAKE && !wakeConns.has(h)) { res.writeHead(503, { "Retry-After": "600" }); return res.end(); }
+  if (wakeConns.size >= MAX_WAKE && !wakeConns.has(h)) { res.writeHead(503, { "Retry-After": "60" }); return res.end(); }
   const old = wakeConns.get(h); if (old) try { old.end(); } catch {}
   res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Accel-Buffering": "no" });
   res.write(": ok\n\n");
@@ -304,7 +321,7 @@ let plans = null, licKey = null;
 function savePlans() {
   const out = { v: 1, mac: plans.mac, jwk: plans.jwk, vk: plans.vk, counter: plans.counter, spent: [...(plans.spentSet || plans.spent || [])], revoked: [...(plans.revokedSet || plans.revoked || [])], banned: plans.banned || [], issued: plans.issued, redeemed: plans.redeemed, notice: plans.notice || "",
     // fix: online orders (7 days) and paid counts were kept in memory only and lost on every restart
-    orders: plans.orders || {}, doneRefs: plans.doneRefs || {}, paid: plans.paid || {}, ledger: plans.ledger || [], daily: plans.daily || {}, invoiceSeq: plans.invoiceSeq || {}, reports: plans.reports || {}, legal: plans.legal || [], legalSeq: plans.legalSeq || {}, priv: plans.priv || null, invites: plans.invites || {}, legacy: plans.legacy || {}, legacyOut: plans.legacyOut || {}, setups: plans.setups || {} };
+    orders: plans.orders || {}, doneRefs: plans.doneRefs || {}, paid: plans.paid || {}, ledger: plans.ledger || [], daily: plans.daily || {}, invoiceSeq: plans.invoiceSeq || {}, reports: plans.reports || {}, legal: plans.legal || [], legalSeq: plans.legalSeq || {}, priv: plans.priv || null, invites: plans.invites || {}, legacy: plans.legacy || {}, legacyOut: plans.legacyOut || {}, setups: plans.setups || {}, mk: plans.mk || {}, passOf: plans.passOf || {}, revokedPass: plans.revokedPass || [], revokedOrg: plans.revokedOrg || [] };
   try { fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 }); fs.writeFileSync(STATE_FILE + ".tmp", JSON.stringify(out), { mode: 0o600 }); fs.renameSync(STATE_FILE + ".tmp", STATE_FILE); } catch {}
 }
 async function loadPlans() {
@@ -460,22 +477,25 @@ async function mailDeskTick() {
     const draft = clip(m.draft, 6000), cat = typeof m.cat === "string" && Object.hasOwn(REPORT_CATS, m.cat) ? m.cat : "other";
     // a reply to an earlier email joins its ticket: by the [RZ-XXXXXX] tag in the subject, or by the thread's message IDs
     let ticket = (subject.match(TICKET_RE) || [])[1];
-    const owner = (r) => String((r.mail && r.mail.from) || r.contact || "").toLowerCase().includes(from.toLowerCase());   // only the original sender can add to a ticket
+    // only the original sender can add to a ticket (RZ-D363AE): the exact From address, and only when the mail provider
+    // confirmed it (SPF/DKIM/DMARC pass). Reply-To is chosen by the sender, so it never decides this.
+    const sender = clip(m.sender || "", 120).toLowerCase(), addr = (x) => String(x || "").toLowerCase().trim();
+    const owner = (r) => !!m.verified && !!sender && [r.mail && (r.mail.sender || r.mail.from), r.contact].some((x) => addr(x) === sender);
     if (!(ticket && Object.hasOwn(plans.reports, ticket) && owner(plans.reports[ticket]))) {
       ticket = null; const refs = Array.isArray(m.refs) ? m.refs.map(String) : [];
-      for (const [k, r] of Object.entries(plans.reports)) if (r.mail && (r.mail.ids || []).some((id) => refs.includes(id))) { ticket = k; break; }
+      for (const [k, r] of Object.entries(plans.reports)) if (r.mail && owner(r) && (r.mail.ids || []).some((id) => refs.includes(id))) { ticket = k; break; } // the thread's IDs alone aren't proof (RZ-B0FC28 #3)
     }
     let isNew = false;
     if (ticket) {
       const r = plans.reports[ticket]; r.thread = r.thread || []; r.thread.push({ t: Date.now(), dir: "in", subject, text });
-      if (!r.mail) r.mail = { from, name: clip(m.name, 80), subject, ids: [] };   // a website ticket the reporter now answers by email
+      if (!r.mail) r.mail = { from, sender, name: clip(m.name, 80), subject, ids: [] };   // a website ticket the reporter now answers by email
       r.mail.ids = [...(r.mail.ids || []), msgId].filter(Boolean).slice(-30); r.mail.last = msgId || r.mail.last;
       if (draft) r.draft = draft; if (["resolved", "closed"].includes(r.status)) { r.status = "ack"; delete r.doneAt; }
       alert("Email reply on " + ticket, `${from} wrote again. Open the owner panel → Reports.`, { tag: "inbox_tray", key: "mail" + ticket, every: 600e3 });
     } else {
       do { ticket = "RZ-" + crypto.randomBytes(4).toString("hex").toUpperCase().slice(0, 6); } while (plans.reports[ticket]);
       plans.reports[ticket] = { t: Math.min(Date.now(), +m.date || Date.now()), cat, about: "", text: (subject ? "Subject: " + subject + "\n\n" : "") + text, contact: from, src: "email", status: "new", notes: [], reply: "",
-        tok: createHash("sha256").update(crypto.randomBytes(12)).digest("hex"), mail: { from, name: clip(m.name, 80), subject, ids: [msgId].filter(Boolean), last: msgId }, thread: [{ t: Date.now(), dir: "in", subject, text }], draft };
+        tok: createHash("sha256").update(crypto.randomBytes(12)).digest("hex"), mail: { from, sender, name: clip(m.name, 80), subject, ids: [msgId].filter(Boolean), last: msgId }, thread: [{ t: Date.now(), dir: "in", subject, text }], draft };
       isNew = true;
       alert(cat === "child" ? "URGENT: child safety email" : "New email: " + REPORT_CATS[cat], `Ticket ${ticket} from ${from}. ${draft ? "A draft reply is ready. " : ""}Open the owner panel → Reports.`, { prio: cat === "child" ? 5 : cat === "security" ? 4 : 3, tag: cat === "child" ? "rotating_light" : "inbox_tray" });
     }
@@ -502,6 +522,7 @@ const metrics = { req: 0, e4: 0, e5: 0, r429: 0, reg: 0, threats: 0, adminFail: 
 const threatTimes = [];
 function clientIp(req) { // Our Caddy setup removes visitors' addresses. It adds X-Rz-Sentry-IP only to requests that are attacks
   // by their address (scanner paths, injection) and to owner-panel requests, and removes it from all others.
+  if (req.socket.rzOnion) return ""; // onion visitors: Tor hides their address, and their headers prove nothing
   const ra = String(req.socket.remoteAddress || ""), proxied = /^(127\.|::1$|::ffff:127\.)/.test(ra);
   const x = proxied ? String(req.headers["x-rz-sentry-ip"] || String(req.headers["x-forwarded-for"] || "").split(",")[0]).trim() : ra.replace(/^::ffff:/, "");
   return /^[0-9a-f.:]{3,45}$/i.test(x) && !/^(127\.|::1$)/.test(x) ? x : "";
@@ -520,6 +541,7 @@ setInterval(() => { // counters only (no addresses), read by Sentry every minute
   for (const k of Object.keys(metrics)) metrics[k] = 0;
 }, 60e3).unref();
 const passText = (p) => `rzpass1|${p.id}|${p.tier}|${p.exp}|${p.seats || 0}|${p.org || ""}`;
+const passHash = (p) => createHash("sha256").update(String(p.sig || "")).digest("base64url").slice(0, 22);
 const seatText = (c) => `rzseat1|${c.org}|${c.id}|${c.seat}|${c.cid}|${c.exp}`;
 // Passes are checked only by this server, so since 7.13 they also carry a keyed hash (HMAC-SHA-384 with a server
 // secret). Symmetric keys aren't weakened by quantum computers, so a pass can't be forged even if P-384 falls.
@@ -527,9 +549,12 @@ const seatText = (c) => `rzseat1|${c.org}|${c.id}|${c.seat}|${c.cid}|${c.exp}`;
 const PASS_MAC_FROM = Date.parse("2027-06-01");
 const passMac = (p) => crypto.createHmac("sha384", Buffer.from(plans.mac, "base64")).update("rzpass-mac|" + passText({ ...p, exp: +p.exp })).digest("base64");
 async function signPass(p) { const q = { ...p, sig: b64(await subtle.sign(SIG, licKey, new TextEncoder().encode(passText(p)))) }; q.mac = passMac(q); return q; }
+const orgKeyOk = (x) => typeof x === "string" && /^[A-Za-z0-9+/]{130}==$/.test(x) && unb64(x).length === RAW_LEN; // exactly 97 bytes, nothing else
 async function passOk(p) {
-  if (!p || typeof p !== "object" || !validId(p.id) || !["plus", "work"].includes(p.tier) || !Number.isFinite(+p.exp) || typeof p.sig !== "string") return false;
-  if (p.org !== undefined && (typeof p.org !== "string" || unb64(p.org).length !== RAW_LEN)) return false;
+  if (!p || typeof p !== "object" || !validId(p.id) || !["plus", "work"].includes(p.tier) || !Number.isFinite(+p.exp) || !/^\d{10,15}$/.test(String(p.exp)) || typeof p.sig !== "string") return false;
+  if (p.seats !== undefined && !(Number.isInteger(p.seats) && p.seats >= 0 && p.seats <= 10000)) return false;
+  if (p.org !== undefined && !orgKeyOk(p.org)) return false;
+  if (plans.revokedPass && plans.revokedPass.includes(passHash(p))) return false; // refunded (RZ-1464BB)
   if (typeof p.mac === "string") { const a = Buffer.from(p.mac, "base64"), b = Buffer.from(passMac(p), "base64"); if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false; }
   else if (Date.now() >= PASS_MAC_FROM) return false;
   try { return await subtle.verify(SIG, plans.pub, unb64(p.sig), new TextEncoder().encode(passText({ ...p, exp: +p.exp }))); } catch { return false; }
@@ -549,6 +574,7 @@ async function planFor(ws, m) { // a phone shows its pass (and, for Work members
       typeof c.cid !== "string" || !/^[A-Za-z0-9_-]{8,32}$/.test(c.cid) || +c.exp > +p.exp || +c.exp < now || c.org !== orgIdOf(p.org)) return { tier: "free", error: "bad seat" };
   if (!(await verify(unb64(p.org), m.csig, new TextEncoder().encode(seatText({ ...c, exp: +c.exp }))))) return { tier: "free", error: "bad seat" };
   if (plans.revokedSet.has(c.org + ":" + c.cid)) return { tier: "free", error: "removed" };
+  if ((plans.revokedOrg || []).includes(c.org)) return { tier: "free", error: "rekeyed" }; // an old firm key (only seats signed with the new one count)
   const key = c.org + ":" + c.seat, cur = seatsInUse.get(key);
   if (cur && cur.id !== ws.uid && now - cur.t < 864e5 && !plans.revokedSet.has(c.org + ":" + cur.cid)) return { tier: "free", error: "seat in use" };
   seatsInUse.set(key, { id: ws.uid, cid: c.cid, t: now });
@@ -599,6 +625,8 @@ const invPending = new Set(); // invites being used right now: the same code sen
 // and staff IDs (on disk, in plans.json) so their apps can register again by themselves. Never names, never invites.
 const memHash = (id) => createHash("sha256").update("rz-member:" + (plans && plans.mac || "") + ":" + id).digest("base64url").slice(0, 22);
 function memberAdd(id, staff) { plans.priv = plans.priv || { on: false, name: "" }; const h = memHash(id); plans.priv.members = [...new Set([...(plans.priv.members || []), h])]; if (staff) plans.priv.staff = [...new Set([...(plans.priv.staff || []), h])]; }
+// RZ-3556B6: an admin who is removed or banned loses the role, and the invite codes they made stop working
+function adminGone(id) { if (!plans.priv) return; plans.priv.admins = (plans.priv.admins || []).filter((x) => x !== id); const h = memHash(id); for (const v of Object.values(plans.invites || {})) if (v.byH === h && !v.used) v.revoked = true; }
 function memberDrop(id) { if (!plans.priv) return; const h = memHash(id); plans.priv.members = (plans.priv.members || []).filter((x) => x !== h); plans.priv.staff = (plans.priv.staff || []).filter((x) => x !== h); }
 // signed requests seen recently (no replays). Each is kept until it is too old to be accepted anyway (ts must be within
 // 120 s), so there is no moment when a captured request can be sent again (bug bounty RZ-B4EEE3: the set used to be
@@ -700,15 +728,18 @@ function sendFile(res, file, code = 200) {
   });
 }
 function sendJson(res, code, obj) { res.writeHead(code, { "Content-Type": "application/json" }); res.end(JSON.stringify(obj)); }
+const BODY_MAX = Math.min(64, Math.max(16, Math.round(RAM_MB * 0.04))) * 1048576; let bodyBytes = 0;
 function readBody(req, limit = 8192) {
   return new Promise((resolve, reject) => {
     let size = 0, done = false, chunks = [];
     const fail = (code, msg) => { if (done) return; done = true; chunks = null; const e = new Error(msg); e.code = code; reject(e); };
-    req.on("data", (c) => { if (done) return; size += c.length; if (size > limit) { fail(413, "big"); req.pause(); } else chunks.push(c); });
-    req.on("end", () => { if (done) return; done = true; let v; try { v = JSON.parse(Buffer.concat(chunks).toString() || "{}"); } catch (e) { e.code = 400; return reject(e); } chunks = null; resolve(v && typeof v === "object" && !Array.isArray(v) ? v : {}); });
+    // RZ-ABCE40: half-received bodies share one budget too, so many slow uploads can't fill the memory
+    let held = 0; const free = () => { bodyBytes -= held; held = 0; };
+    req.on("data", (c) => { if (done) return; size += c.length; if (size > limit) { free(); fail(413, "big"); req.pause(); } else if (bodyBytes + c.length > BODY_MAX) { free(); fail(503, "busy"); req.destroy(); } else { chunks.push(c); held += c.length; bodyBytes += c.length; } });
+    req.on("end", () => { free(); if (done) return; done = true; let v; try { v = JSON.parse(Buffer.concat(chunks).toString() || "{}"); } catch (e) { e.code = 400; return reject(e); } chunks = null; resolve(v && typeof v === "object" && !Array.isArray(v) ? v : {}); });
     // security fix (Dec 2026): a sender who hangs up halfway used to leave the half-received body (up to 1.2 MB) in memory for good
-    req.on("close", () => fail(400, "closed"));
-    req.on("error", () => fail(400, "closed"));
+    req.on("close", () => { free(); fail(400, "closed"); });
+    req.on("error", () => { free(); fail(400, "closed"); });
   });
 }
 
@@ -722,7 +753,7 @@ const server = http.createServer(async (req, res) => {
   // The iPhone app does the same from capacitor://localhost.
   const APP_ORIGINS = ["https://appassets.androidplatform.net", "capacitor://localhost"];
   // Signed instant updates: the apps download their own files and the signed manifests (/ota/…) from here.
-  const OTA_PATH = (req.method === "GET" || req.method === "OPTIONS") && (/^\/ota\/(android|ios)\.(json|sig)$/.test(url.pathname) || /^\/ota\/ios\/(index\.html|native-ios\.js)$/.test(url.pathname) || /^\/(index\.html|app\.js|pq\.js|qr\.js|style\.css|icon\.svg|icon-(180|192|512)\.png|manifest\.webmanifest|pq\.LICENSE\.txt)$/.test(url.pathname));
+  const OTA_PATH = (req.method === "GET" || req.method === "OPTIONS") && (/^\/ota\/(android|ios)\.(json|sig|sig2)$/.test(url.pathname) || /^\/ota\/ios\/(index\.html|native-ios\.js)$/.test(url.pathname) || /^\/(index\.html|app\.js|pq\.js|pq2\.js|callshield\.js|qr\.js|style\.css|icon\.svg|icon-(180|192|512)\.png|manifest\.webmanifest|pq\.LICENSE\.txt)$/.test(url.pathname));
   if ((url.pathname.startsWith("/api/") || OTA_PATH) && APP_ORIGINS.includes(req.headers.origin)) {
     res.setHeader("Access-Control-Allow-Origin", req.headers.origin);
     res.setHeader("Vary", "Origin");
@@ -760,7 +791,7 @@ const server = http.createServer(async (req, res) => {
       }
       if (op === "invite") {
         const days = Math.min(30, Math.max(1, +body.days || 2)), raw = crypto.randomBytes(10).toString("hex").toUpperCase(), code = "RZI-" + raw.match(/.{4}/g).join("-");
-        plans.invites = plans.invites || {}; plans.invites[invHash(code)] = { label: String(body.label || "").replace(/[\r\n<>]/g, "").trim().slice(0, 60), t: now, exp: now + days * 864e5, ...(body.role === "staff" ? { role: "staff" } : {}), by: "app" };
+        plans.invites = plans.invites || {}; plans.invites[invHash(code)] = { label: String(body.label || "").replace(/[\r\n<>]/g, "").trim().slice(0, 60), t: now, exp: now + days * 864e5, ...(body.role === "staff" ? { role: "staff" } : {}), by: "app", byH: memHash(id) };
         savePlans(); log("invite made (" + (body.role === "staff" ? "staff" : "member") + ")"); return sendJson(res, 200, { code, days });
       }
       if (op === "revoke") { const e = Object.entries(plans.invites || {}).find(([h]) => h.startsWith(String(body.h || "x"))); if (!e) return sendJson(res, 404, { error: "Not found" }); e[1].revoked = true; savePlans(); log("invite cancelled"); return sendJson(res, 200, { ok: true }); }
@@ -794,11 +825,15 @@ const server = http.createServer(async (req, res) => {
       if (b.action === "checkin") { if (!owns) return sendJson(res, 404, { error: "gone" }); v.last = Date.now(); savePlans(); return sendJson(res, 200, { next: v.last + v.every * LEG_DAY }); }
       if (b.action === "delete") { if (owns) { delete plans.legacy[b.vid]; savePlans(); } return sendJson(res, 200, { ok: true }); }
       if (b.action !== "put") return sendJson(res, 400, { error: "bad request" });
+      // RZ-BB0E7E / AE32C6: storing a letter needs a one-time token from a signed-in ID, and each ID keeps one vault
+      const lt = takeToken(req, "legacy"); if (!lt) return sendJson(res, 401, { error: "upload token required" });
+      const own = hid(lt.uid);
       const every = [30, 60, 90, 180, 365].includes(+b.every) ? +b.every : 0;
       const items = Array.isArray(b.items) ? b.items.slice(0, 10).filter((it) => it && validId(String(it.to || "")) && db.users[it.to] && typeof it.blob === "string" && it.blob.length <= LEG_BLOB && /^[A-Za-z0-9+/=]+$/.test(it.blob)) : [];
       if (!every || !items.length) return sendJson(res, 400, { error: "Choose at least one heir and a period" });
       if (b.vid && v && !owns) return sendJson(res, 403, { error: "forbidden" });
       if (!v && Object.keys(plans.legacy).length >= LEG_MAX_VAULTS) return sendJson(res, 503, { error: "Please try again later" });
+      if (!v && Object.values(plans.legacy).some((x) => x.own === own)) return sendJson(res, 409, { error: "You already have a sealed letter. Change that one." });
       { // security report fix (Dec 2026): vaults need no account, so cap how fast and how much anyone can store
         const ra = String(req.socket.remoteAddress || ""), proxied = /^(127\.|::1$|::ffff:127\.)/.test(ra), key = proxied ? "proxy" : ra, n = (legRate.get(key) || 0) + 1; legRate.set(key, n);
         if (n > (proxied ? +process.env.LEGACY_RATE_PROXY || 120 : 20)) return sendJson(res, 429, { error: "Too many tries. Please try again in an hour." });
@@ -806,7 +841,7 @@ const server = http.createServer(async (req, res) => {
         if (legBytes() - old + size > LEG_TOTAL) return sendJson(res, 503, { error: "Please try again later" });
       }
       const vid = v ? b.vid : crypto.randomBytes(12).toString("base64url");
-      plans.legacy[vid] = { tok: legTok(tok), every, last: Date.now(), items: items.map((it) => ({ to: it.to, blob: it.blob })) };
+      plans.legacy[vid] = { tok: legTok(tok), every, last: Date.now(), own, items: items.map((it) => ({ to: it.to, blob: it.blob })) };
       savePlans(); return sendJson(res, 200, { vid, next: Date.now() + every * LEG_DAY });
     }
     if (req.method === "POST" && url.pathname === "/api/register") {
@@ -818,6 +853,7 @@ const server = http.createServer(async (req, res) => {
       if (!powOk(sign, pow)) return sendJson(res, 400, { error: "proof of work required", bits: powBits() });
       const id = await idFromSignKey(signRaw);
       if ((plans.banned || []).includes(id)) return sendJson(res, 403, { error: "This ID was removed for breaking Raazdar's terms" });
+      if (erased(id)) return sendJson(res, 403, { error: "erased", message: "This ID was erased by its owner and can't be used again." });
       const u = db.users[id];
       if (!u && (Object.keys(db.users).length >= MAX_USERS || memTight())) return sendJson(res, 503, { error: "server full" });
       let inv = null;
@@ -832,7 +868,7 @@ const server = http.createServer(async (req, res) => {
         if (!inv) return sendJson(res, 403, { error: "invite", message: invite ? "That invite code isn't valid, was already used or has expired. Ask for a new one." : "This is a private Raazdar server. You need an invite code to join." });
       }
       // DPDP Act s.6(10): keep a record of which privacy-notice version this anonymous ID consented to, and when
-      const rec = consent && typeof consent.v === "string" && /^[\w.-]{1,20}$/.test(consent.v) && Number.isFinite(+consent.ts) ? { v: consent.v, ts: +consent.ts } : undefined;
+      const rec = consent && typeof consent.v === "string" && /^[\w.-]{1,20}$/.test(consent.v) && Number.isFinite(+consent.ts) && +consent.ts > 1.7e12 && +consent.ts < Date.now() + 864e5 ? { v: consent.v, ts: +consent.ts } : undefined;
       // long-term ML-KEM-1024 identity key (7.12), signed by the identity key: used for letters that must open months later
       const ik = typeof ikem === "string" && typeof isig === "string" && unb64(ikem).length === KEM2_LEN && (await verify(signRaw, isig, concat(new TextEncoder().encode("rzikem1|"), unb64(ikem)))) ? { ikem, isig } : {};
       // post-quantum identity signing key (ML-DSA-87, 7.13), vouched for by the classic identity key
@@ -846,6 +882,7 @@ const server = http.createServer(async (req, res) => {
         for (const k of ["ikem", "isig", "dsa", "dsig"]) if (ik[k] && !u[k]) u[k] = ik[k];
         if (rec && (!u.consent || rec.ts > u.consent.ts)) u.consent = rec;
       }
+      if (inv && inv[1].used && !u) { delete db.users[id]; return sendJson(res, 403, { error: "invite", message: "That invite code was just used. Ask for a new one." }); } // RZ-779DB2: two sign-ups racing for one code
       if (inv) { inv[1].used = Date.now(); if (inv[1].role === "staff") db.users[id].staff = true; memberAdd(id, inv[1].role === "staff"); savePlans(); save(); }
       else if (isPrivate()) { if (!isMember(id)) { memberAdd(id, false); savePlans(); } if (wasStaff(id) && !db.users[id].staff) { db.users[id].staff = true; save(); } } // a member re-registering after a reboot or a move // which ID used which invite is deliberately not recorded; only that a staff invite makes a staff ID
       save();
@@ -853,19 +890,20 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === "POST" && url.pathname === "/api/device") { // a linked device registers its own prekey
       const { sign, ecdh, sig, pow, dl, dev, spk } = await readBody(req, 40960);
+      await plansReady;
       const signRaw = unb64(sign), ecdhRaw = unb64(ecdh);
       if (signRaw.length !== RAW_LEN || ecdhRaw.length !== RAW_LEN || typeof dev !== "string" || !DEV_RE.test(dev)) return sendJson(res, 400, { error: "bad request" });
       if (!(await verify(signRaw, sig, ecdhRaw)) || !(await devSpkOk(signRaw, spk, dev))) return sendJson(res, 400, { error: "bad request" });
       if (!powOk(sign, pow)) return sendJson(res, 400, { error: "proof of work required", bits: powBits() });
       const id = await idFromSignKey(signRaw);
       if ((plans.banned || []).includes(id)) return sendJson(res, 403, { error: "This ID was removed for breaking Raazdar's terms" });
-      if (gone.has(id)) return sendJson(res, 403, { error: "unlinked" });
+      if (gone.has(id) || erased(id)) return sendJson(res, 403, { error: "unlinked" });
       if (isPrivate() && !db.users[id] && !isMember(id)) return sendJson(res, 403, { error: "invite", message: "This is a private Raazdar server. Join with an invite first." });
       if (!(await devListOk(signRaw, id, dl))) return sendJson(res, 400, { error: "bad request" });
       let u = db.users[id];
       if (u && u.sign !== sign) return sendJson(res, 400, { error: "bad request" });
       if (u && u.dl && +dl.ts < +u.dl.ts) dl.devs = u.dl.devs; // the server already has a newer list
-      if (!dl.devs.includes(dev) || (u && u.dl && !u.dl.devs.includes(dev))) return sendJson(res, 403, { error: "unlinked" });
+      if (!dl.devs.includes(dev) || (u && u.dl && !u.dl.devs.includes(dev)) || (u && (u.devGone || []).includes(dev))) return sendJson(res, 403, { error: "unlinked" });
       if (!u) { // the server restarted (RAM only): the device brings the ID back until the main phone reconnects
         if (Object.keys(db.users).length >= MAX_USERS || memTight()) return sendJson(res, 503, { error: "server full" });
         u = db.users[id] = { sign, ecdh, sig, spk: null };
@@ -879,9 +917,13 @@ const server = http.createServer(async (req, res) => {
       // Behind our own proxy (Caddy) client IPs are deliberately removed, so everyone arrives as 127.0.0.1.
       // There we use one shared hourly bucket with a higher cap instead of a per-person one. Nothing is logged.
       const ra = String(req.socket.remoteAddress || ""), proxied = /^(127\.|::1$|::ffff:127\.)/.test(ra);
-      const ip = proxied ? "proxy" : ra, n = (reportRate.get(ip) || 0) + 1; reportRate.set(ip, n);
-      if (n > (proxied ? 60 : 6)) return sendJson(res, 429, { error: "Too many reports from here. Please try again in an hour, or email us." });
+      const ip = proxied ? "proxy" : ra;
       let b; try { b = await readBody(req, 16384); } catch { return sendJson(res, 400, { error: "Too long" }); }
+      { // RZ-196DD6: only well-formed reports count toward the hourly limit, and child-safety reports have their own
+        const ok = typeof b.text === "string" && b.text.trim().length >= 10, key = ip + (b.cat === "child" ? "!" : "");
+        const n = (reportRate.get(key) || 0) + (ok ? 1 : 0); reportRate.set(key, n);
+        if (n > (proxied ? (b.cat === "child" ? 300 : 60) : (b.cat === "child" ? 20 : 6))) return sendJson(res, 429, { error: "Too many reports from here. Please try again in an hour, or email us." });
+      }
       if (b.website) return sendJson(res, 200, { ticket: "RZ-000000" }); // honeypot field: bots fill it, people never see it
       const cat = typeof b.cat === "string" && Object.hasOwn(REPORT_CATS, b.cat) ? b.cat : "other", text = String(b.text || "").replace(/\r/g, "").trim().slice(0, 6000);
       const about = String(b.about || "").toUpperCase().trim(), contact = String(b.contact || "").trim().slice(0, 120);
@@ -916,13 +958,16 @@ const server = http.createServer(async (req, res) => {
       if (len > max) { const e = new Error("big"); e.code = 413; throw e; }
       const use = useOf(tok.uid); if (use.bytes + len > lim.daily) return sendJson(res, 429, { error: "daily limit" });
       if (blobBytes + len > BLOB_TOTAL || memTight()) return sendJson(res, 503, { error: "busy" });
+      // RZ-305786: one ID may hold only part of the shared store at a time (free 1/8, paid 1/3), so one account can't fill it
+      let mine = 0; for (const x of blobs.values()) if (x.own === tok.uid && x.exp > Date.now()) mine += x.buf.length;
+      if (mine + len > BLOB_TOTAL / (tok.tier === "free" ? 8 : 3)) return sendJson(res, 429, { error: "Too many large files waiting. Try again when some have been downloaded." });
       use.bytes += len; blobBytes += len; // reserved
       let buf;
       try { buf = await readRaw(req, len); } catch (e) { use.bytes -= len; blobBytes -= len; throw e; }
       if (buf.length < 28) { use.bytes -= len; blobBytes -= len; return sendJson(res, 400, { error: "bad request" }); }
       use.bytes += buf.length - len; blobBytes += buf.length - len; // settle to the real size
       const id = randomId().replace(/[+/=]/g, "").slice(0, 32);
-      blobs.set(id, { buf, exp: Date.now() + BLOB_TTL, left: 64 });
+      blobs.set(id, { buf, exp: Date.now() + BLOB_TTL, left: 64, own: tok.uid });
       return sendJson(res, 200, { id });
     }
     if (req.method === "GET" && url.pathname.startsWith("/api/blob/")) {
@@ -1023,9 +1068,10 @@ const server = http.createServer(async (req, res) => {
         if (!PRICE[plan]) return sendJson(res, 400, { error: o ? "Unknown plan" : "Order not found (older than 7 days or paid offline). Choose the plan and amount to record it" });
         const v = code ? readCode(code) : null;
         if (code && !v) return sendJson(res, 400, { error: "That code isn't valid" });
-        if (v && plans.spentSet.has(v.spent)) { if (!force) return sendJson(res, 409, { error: "That code was already used, so it isn't refundable under the 7-day unused rule. Tick 'refund anyway' to override" }); }
+        const revokeFrom = (sp) => { const h = plans.passOf && plans.passOf[sp]; if (h) { plans.revokedPass = [...new Set([...(plans.revokedPass || []), h])].slice(-20000); note = "code used: its plan was cancelled"; } }; // RZ-1464BB
+        if (v && plans.spentSet.has(v.spent)) { if (!force) return sendJson(res, 409, { error: "That code was already used, so it isn't refundable under the 7-day unused rule. Tick 'refund anyway' to override" }); revokeFrom(v.spent); }
         else if (v) { plans.spentSet.add(v.spent); note = "code cancelled"; }
-        else if (o && !o.blind && o.code) { const w = readCode(o.code); if (w && plans.spentSet.has(w.spent) && !force) return sendJson(res, 409, { error: "This Work code was already used. Tick 'refund anyway' to override" }); if (w) { plans.spentSet.add(w.spent); note = "code cancelled"; } }
+        else if (o && !o.blind && o.code) { const w = readCode(o.code); if (w && plans.spentSet.has(w.spent) && !force) return sendJson(res, 409, { error: "This Work code was already used. Tick 'refund anyway' to override" }); if (w && plans.spentSet.has(w.spent)) revokeFrom(w.spent); else if (w) { plans.spentSet.add(w.spent); note = "code cancelled"; } }
         else if (o && o.blind && !o.issued) note = "code never made";
         else if (o && o.blind && o.issued && !force) return sendJson(res, 409, { error: "This Plus code was already made in the buyer's browser, and we can't see it (blind code). Ask the buyer to send the code so it can be cancelled, or tick 'refund anyway'" });
         else if (!o && !force && !manual) return sendJson(res, 409, { error: "Order not found. Paste the buyer's code to cancel it, or tick 'refund anyway'" });
@@ -1133,6 +1179,7 @@ const server = http.createServer(async (req, res) => {
           const list = [...new Set(body.admins.map((x) => String(x).toUpperCase().trim()).filter(validId))].slice(0, 10);
           const unknown = list.filter((x) => !(plans.priv.admins || []).includes(x) && !db.users[x] && !isMember(x)); // a typo would make a "ghost" admin
           if (unknown.length) return sendJson(res, 400, { error: "Nobody with the ID " + unknown[0] + " has joined this server. Check it on their phone: You → Copy ID" });
+          for (const was of plans.priv.admins || []) if (!list.includes(was)) adminGone(was);
           plans.priv.admins = list; savePlans(); secLog("owner panel: family admins set (" + plans.priv.admins.length + ")");
         }
         if (typeof body.on === "boolean" || typeof body.name === "string") { savePlans(); privMark(); secLog("owner panel: private server " + (plans.priv.on ? "on" : "off")); }
@@ -1181,7 +1228,7 @@ const server = http.createServer(async (req, res) => {
         plans.banned = (plans.banned || []).filter((x) => x !== id);
         if (op === "ban") {
           for (const d of Object.keys((db.users[id] && db.users[id].devs) || {})) dropQueue(id + "." + d);
-          plans.banned.push(id); delete db.users[id]; dropQueue(id); save(); memberDrop(id);
+          plans.banned.push(id); delete db.users[id]; dropQueue(id); save(); memberDrop(id); adminGone(id);
           for (const ws of wss.clients) if (ws.uid === id) try { ws.close(4003, "removed"); } catch {}
         }
         if (op === "unban" && isPrivate()) memberAdd(id, false); // allowed back into the family server
@@ -1215,7 +1262,9 @@ const server = http.createServer(async (req, res) => {
       if (!RZP.id || !RZP.secret) { const to = String(siteConfig().PAY_URL || "/contact"); res.writeHead(302, { Location: /^(https:|mailto:|upi:|\/)/.test(to) ? to : "/contact" }); return res.end(); }
       await plansReady;
       const ref = "rz" + crypto.randomBytes(9).toString("hex"), work = plan.startsWith("work"), amount = PRICE[plan] * (work ? seats : 1) * 100;
-      const host = /^[a-z0-9.-]+$/i.test(req.headers.host || "") ? req.headers.host : "raazdar.app";
+      // the return address is fixed, never taken from the request: a crafted Host header used to send the buyer (and the
+      // signed payment result) to someone else's site (RZ-AFF296)
+      const host = /^[a-z0-9.-]+$/i.test(process.env.PUBLIC_HOST || "") ? process.env.PUBLIC_HOST : "raazdar.app";
       try {
         const link = await rzp("POST", "/payment_links", { amount, currency: "INR", reference_id: ref, description: work ? `Raazdar Work · ${seats} seat${seats > 1 ? "s" : ""} · ${plan.endsWith("12") ? "12" : "1"} month${plan.endsWith("12") ? "s" : ""}` : `Raazdar Plus · ${plan.endsWith("12") ? "12 months" : "1 month"}`,
           notes: { plan, seats: String(seats) }, callback_url: `https://${host}/paid`, callback_method: "get", reminder_enable: false });
@@ -1293,8 +1342,10 @@ const server = http.createServer(async (req, res) => {
       const { blob } = await readBody(req, MOVE_MAX + 1024);
       if (typeof blob !== "string" || !blob.length || blob.length > MOVE_MAX || !/^[A-Za-z0-9+/=]+$/.test(blob)) return sendJson(res, 400, { error: "bad request" });
       if (moveBytes + blob.length > MOVE_TOTAL) return sendJson(res, 503, { error: "busy" });
+      let mine = 0; for (const x of moves.values()) if (x.own === tok.uid && x.exp > Date.now()) mine++;
+      if (mine >= 2) return sendJson(res, 429, { error: "A move link is already waiting. Use it, or wait 10 minutes." }); // RZ-593201
       const token = randomId().replace(/[+/=]/g, "").slice(0, 32);
-      moves.set(token, { blob, exp: Date.now() + MOVE_TTL }); moveBytes += blob.length;
+      moves.set(token, { blob, exp: Date.now() + MOVE_TTL, own: tok.uid }); moveBytes += blob.length;
       return sendJson(res, 200, { token, ttl: MOVE_TTL });
     }
     if (req.method === "GET" && url.pathname.startsWith("/api/move/")) {
@@ -1305,11 +1356,13 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === "GET" && url.pathname.startsWith("/api/keys/")) {
       const id = decodeURIComponent(url.pathname.slice(10)).toUpperCase();
+      await plansReady;
+      if (validId(id) && ((plans.banned || []).includes(id) || erased(id))) return sendJson(res, 410, { error: "removed" }); // contacts' apps stop accepting its messages (RZ-AA2EBD)
       const u = validId(id) && db.users[id];
       if (!u) return sendJson(res, 404, { error: "not found" });
       const devs = {};
       if (u.dl) for (const d of u.dl.devs) if (u.devs && u.devs[d] && u.devs[d].spk) devs[d] = u.devs[d].spk;
-      return sendJson(res, 200, { id, sign: u.sign, ecdh: u.ecdh, sig: u.sig, spk: u.spk || null, ...(u.ikem ? { ikem: u.ikem, isig: u.isig } : {}), ...(u.dsa ? { dsa: u.dsa, dsig: u.dsig } : {}), ...(u.dl ? { dl: u.dl, devs } : {}), ...(u.staff ? { staff: true } : {}) });
+      return sendJson(res, 200, { id, sign: u.sign, ecdh: u.ecdh, sig: u.sig, spk: u.spk || null, ...(u.ikem ? { ikem: u.ikem, isig: u.isig } : {}), ...(u.dsa ? { dsa: u.dsa, dsig: u.dsig } : {}), ...(u.dl ? { dl: u.dl, devs } : {}), ...(mainKey(id) ? { mk: mainKey(id) } : {}), ...(u.staff ? { staff: true } : {}) });
     }
     // Panic. POST /wipe tells the browser to delete EVERYTHING this site stored (storage, cache, cookies,
     // service workers). It needs a custom header, which other websites cannot send (VAPT fix H14), so a
@@ -1380,7 +1433,26 @@ function tunnelUp(ws, ctB64) {
   ws.send = (str) => { const n = cs++, c = crypto.createCipheriv("aes-256-gcm", ks, tunIv(n)); raw(Buffer.concat([c.update(Buffer.from(String(str), "utf8")), c.final(), c.getAuthTag()])); };
   ws.tun = true; return true;
 }
-wss.on("connection", (ws) => {
+// RZ-ABCE40: a message sent all but its last byte used to sit in memory uncounted (200 sockets x 6 MB killed a 1 GB server).
+// Every byte received but not yet part of a finished message now counts against one shared budget; when it is used up,
+// the socket holding the most unfinished bytes is closed. Normal traffic finishes its messages and never gets near it.
+const INFLIGHT_MAX = +process.env.INFLIGHT_MAX || Math.min(256, Math.max(48, Math.round(RAM_MB * 0.12))) * 1048576;
+let inflight = 0; const halfSent = new Set();
+function inflightTrack(ws, sock) {
+  sock.rzIn = 0; halfSent.add(sock);
+  const done = () => { inflight -= sock.rzIn; sock.rzIn = 0; };
+  sock.on("data", (b) => {
+    sock.rzIn += b.length; inflight += b.length;
+    if (inflight <= INFLIGHT_MAX) return;
+    let worst = sock; for (const x of halfSent) if (x.rzIn > worst.rzIn) worst = x;
+    inflight -= worst.rzIn; worst.rzIn = 0; halfSent.delete(worst); worst.destroy();
+  });
+  ws.on("message", done); ws.on("ping", done); ws.on("pong", done);
+  sock.on("close", () => { if (halfSent.delete(sock)) done(); });
+}
+wss.on("connection", (ws, req) => {
+  try { inflightTrack(ws, req.socket); } catch {}
+  ws.host = String((req && req.headers && req.headers.host) || "").toLowerCase().slice(0, 200); // the address the app connected to
   ws.nonce = randomId(); ws.uid = null; ws.bucket = { t: Date.now(), n: 0 }; ws.last = Date.now();
   let pk = null; if (KEMSRV) { try { const kp = KEMSRV.keygen(); ws.kemSk = kp.secretKey; pk = b64(kp.publicKey); } catch {} }
   ws.send(JSON.stringify({ t: "challenge", nonce: ws.nonce, ...(pk ? { pk } : {}) }));
@@ -1397,19 +1469,27 @@ wss.on("connection", (ws) => {
     if (m.t === "pq") { if (!ws.tun && !ws.uid && KEMSRV) { try { if (!tunnelUp(ws, m.ct)) ws.close(); } catch { ws.close(); } } return; }
 
     if (m.t === "auth") {
+      await plansReady; // the main-phone pins live in the state file
       const id = String(m.id || "").toUpperCase();
       const u = validId(id) && db.users[id];
-      if (!u || !(await verify(unb64(u.sign), m.sig, new TextEncoder().encode("gc2-auth:" + ws.nonce)))) return ws.send(JSON.stringify({ t: "error", error: "auth failed" }));
+      // v3 binds the answer to this server's address, so a server you visit can't pass your answer on to another (RZ-0541D1).
+      // An ID that has signed in with v3 is never accepted with the older form again.
+      const a3 = m.v === 3, msg = a3 ? `gc3-auth:${ws.host}|${ws.nonce}` : "gc2-auth:" + ws.nonce;
+      if (!u || (!a3 && u.a3) || !(await verify(unb64(u.sign), m.sig, new TextEncoder().encode(msg)))) return ws.send(JSON.stringify({ t: "error", error: "auth failed" }));
+      if (a3 && !u.a3) { u.a3 = true; save(); }
       const dev = m.dev ? String(m.dev) : "";
       if (dev && !(DEV_RE.test(dev) && u.devs && u.devs[dev])) return ws.send(JSON.stringify({ t: "error", error: "auth failed" })); // unknown or unlinked device
+      const mk = !dev && mainKey(id); // the main phone of an ID with linked devices also proves it holds the main-phone key
+      if (mk && !(await verify(unb64(mk), m.msig, new TextEncoder().encode(`gc3-main:${ws.host}|${ws.nonce}`)))) return ws.send(JSON.stringify({ t: "error", error: "main key" }));
       const addr = dev ? id + "." + dev : id;
       if (ws.addr && ws.addr !== addr && online.has(ws.addr)) { online.get(ws.addr).delete(ws); if (!online.get(ws.addr).size) online.delete(ws.addr); } // audit L2
-      ws.uid = id; ws.dev = dev; ws.addr = addr;
+      if (ws.uid !== id) { ws.tier = "free"; ws.org = null; ws.tierExp = 0; ws.seatKey = null; } // a plan belongs to the ID that showed it
+      ws.uid = id; ws.dev = dev; ws.addr = addr; ws.nonce = randomId(); // the same signed answer can't be used again on this connection
       if (!online.has(addr)) online.set(addr, new Set());
       online.get(addr).add(ws);
       const mine = dev ? u.devs[dev].spk : u.spk;
-      ws.send(JSON.stringify({ t: "ready", spk: mine && mine.id, ep: db.epoch, ...(u.dl ? { dl: u.dl } : {}), ...(u.staff ? { staff: true, server: isPrivate() ? String(plans.priv.name || "") : "" } : {}) }));
-      for (const q of db.queue[addr] || []) ws.send(JSON.stringify({ t: "msg", mid: q.mid, env: q.env }));
+      ws.send(JSON.stringify({ t: "ready", spk: mine && mine.id, ep: db.epoch, ...(dev ? {} : { mk: !!mk, ...(u.devGone && u.devGone.length ? { devGone: u.devGone } : {}) }), ...(u.dl ? { dl: u.dl } : {}), ...(u.staff ? { staff: true, server: isPrivate() ? String(plans.priv.name || "") : "" } : {}) }));
+      for (const q of db.queue[addr] || []) { if (ws.bufferedAmount > 64 * 1024 * 1024) break; ws.send(JSON.stringify({ t: "msg", mid: q.mid, env: q.env })); } // a slow reader can't make the server buffer without end
       await plansReady; legacyPush(ws, id); // legacy letters released to this person
       return;
     }
@@ -1431,11 +1511,16 @@ wss.on("connection", (ws) => {
         // ("busy"); the sender's app keeps the message and retries later.
         const r = dropRate.get(to) || { t: now, n: 0 }; if (now - r.t > 60000) { r.t = now; r.n = 0; }
         const qBytes = q.reduce((n, x) => n + x.env.length, 0);
-        if (++r.n > DROPS_PER_MIN || (!online.has(to) && memTight()) || q.length >= MAX_QUEUE || qBytes + m.env.length > MAX_QUEUE_BYTES || queueBytes + m.env.length > GLOBAL_QUEUE_BYTES) {
+        // Shared store (RZ-9806B0, 4325C7, B6E565, CCC4A8): anonymous senders can't be told apart, so big envelopes may use
+        // only 60% of it, and ordinary messages (and anything for someone online now, which is fetched in seconds) keep the rest.
+        const big = m.env.length > 256 * 1024, cap = online.has(to) ? GLOBAL_QUEUE_BYTES * 1.1 : big ? GLOBAL_QUEUE_BYTES * 0.6 : GLOBAL_QUEUE_BYTES;
+        const conn = (ws.dropBytes = (ws.dropBytes || 0) + m.env.length) > DROP_CONN_BYTES && !online.has(to); // one connection: at most ~1/4 of the store for people who are offline
+        if (++r.n > DROPS_PER_MIN || (!online.has(to) && memTight()) || q.length >= MAX_QUEUE || qBytes + m.env.length > MAX_QUEUE_BYTES || (big ? bigBytes : queueBytes) + m.env.length > cap || queueBytes + m.env.length > GLOBAL_QUEUE_BYTES * 1.1 || conn) {
+          ws.dropBytes -= m.env.length;
           dropRate.set(to, r); return ws.send(JSON.stringify({ t: "error", error: "busy", mid: m.mid }));
         }
         dropRate.set(to, r);
-        q.push({ mid: m.mid, env: m.env, exp: now + QUEUE_TTL }); queueBytes += m.env.length; save();
+        q.push({ mid: m.mid, env: m.env, exp: now + QUEUE_TTL }); queueBytes += m.env.length; if (big) bigBytes += m.env.length; save();
         if (plans) { dayRec().env++; dailyDirty = true; }
         deliver(to, { t: "msg", mid: m.mid, env: m.env });
         if (!online.has(to) && !toDev) sendPush(to, m.ring === 1);
@@ -1446,22 +1531,27 @@ wss.on("connection", (ws) => {
     if (!ws.uid) return;
     if (m.t === "ack") { // recipient has it: destroy the server copy
       const q = db.queue[ws.addr];
-      if (q) { const i = q.findIndex((x) => x.mid === m.mid); if (i >= 0) { queueBytes -= q[i].env.length; q.splice(i, 1); if (!q.length) delete db.queue[ws.addr]; save(); } }
+      if (q) { const i = q.findIndex((x) => x.mid === m.mid); if (i >= 0) { unq(q[i].env.length); q.splice(i, 1); if (!q.length) delete db.queue[ws.addr]; save(); } }
       return;
     }
     if (m.t === "uptoken") { // one-time upload permission for a large file ("blob") or a device move ("move")
-      const kind = m.kind === "move" ? "move" : "blob", token = randomId().replace(/[+/=]/g, "").slice(0, 32);
+      const kind = m.kind === "move" ? "move" : m.kind === "legacy" ? "legacy" : "blob", token = randomId().replace(/[+/=]/g, "").slice(0, 32);
       // security fix (Dec 2026): unused tokens used to pile up without limit (memory exhaustion)
       let mine = 0; for (const x of upTokens.values()) if (x.uid === ws.uid && x.exp > Date.now()) mine++;
       if (mine >= UP_PER_ID || upTokens.size >= UP_TOTAL) return ws.send(JSON.stringify({ t: "uptoken", kind, error: "busy" }));
-      upTokens.set(token, { uid: ws.uid, kind, tier: ws.tier || "free", exp: Date.now() + 10 * 60 * 1000 });
+      const live = ws.tier && ws.tier !== "free" && ws.tierUid === ws.uid && +ws.tierExp > Date.now() && !(ws.seatKey && plans.revokedSet.has(ws.seatKey));
+      if (!live && ws.tier && ws.tier !== "free") ws.tier = "free"; // expired or removed while connected
+      upTokens.set(token, { uid: ws.uid, kind, tier: live ? ws.tier : "free", exp: Date.now() + 10 * 60 * 1000 });
       return ws.send(JSON.stringify({ t: "uptoken", kind, token }));
     }
     if (m.t === "turn") { // short-lived relay credentials for calls, only for signed-in IDs
       if (plans) { dayRec().calls++; dailyDirty = true; }
       const secret = process.env.TURN_SECRET, host = process.env.TURN_HOST;
       if (secret && host) {
-        const username = Math.floor(Date.now() / 1000 + 6 * 3600) + ":gc";
+        // Each ID gets its own relay user name (a daily pseudonym, not the ID), so the relay's per-user limit applies per
+        // person instead of to everyone together: one account can no longer take every relay slot (RZ-E6F937, RZ-C1C2F7).
+        const who = crypto.createHmac("sha256", Buffer.from(plans.mac, "base64")).update("turn|" + ws.uid + "|" + new Date().toISOString().slice(0, 10)).digest("base64url").slice(0, 12);
+        const username = Math.floor(Date.now() / 1000 + 6 * 3600) + ":" + who;
         const credential = crypto.createHmac("sha1", secret).update(username).digest("base64");
         return ws.send(JSON.stringify({ t: "turn", relay: true, iceServers: [{ urls: [`turn:${host}:3478?transport=udp`, `turn:${host}:3478?transport=tcp`, ...(/^\d{2,5}$/.test(process.env.TURN_TLS_PORT || "") ? [`turns:${host}:${process.env.TURN_TLS_PORT}?transport=tcp`] : [])], username, credential }] }));
       }
@@ -1494,14 +1584,21 @@ wss.on("connection", (ws) => {
     }
     if (m.t === "devs") { // a new signed list of this ID's linked devices (add or remove a device)
       const u = db.users[ws.uid]; if (!u) return;
-      const ok = (await devListOk(unb64(u.sign), ws.uid, m.dl)) && setDevList(u, ws.uid, m.dl);
+      if (ws.dev) return ws.send(JSON.stringify({ t: "devs", ok: false, dl: u.dl || null })); // only the main phone manages devices
+      let ok = await devListOk(unb64(u.sign), ws.uid, m.dl);
+      const pin = mainKey(ws.uid);
+      if (ok && pin) ok = await verify(unb64(pin), m.msig, devsMsg(ws.uid, m.dl));
+      else if (ok && typeof m.mk === "string" && unb64(m.mk).length === RAW_LEN && (await verify(unb64(m.mk), m.msig, devsMsg(ws.uid, m.dl)))) {
+        plans.mk = plans.mk || {}; plans.mk[hid(ws.uid)] = m.mk; savePlans(); // first device list from an updated main phone: pin its key
+      }
+      ok = ok && setDevList(u, ws.uid, m.dl);
       if (ok) save();
       return ws.send(JSON.stringify({ t: "devs", ok: !!ok, dl: u.dl || null }));
     }
     if (m.t === "pass") { // show a Plus/Work pass; the answer says which plan this connection gets
       await plansReady;
       const r = await planFor(ws, m).catch(() => ({ tier: "free" }));
-      ws.tier = r.tier; ws.org = r.org;
+      ws.tier = r.tier; ws.org = r.org; ws.tierExp = r.exp || 0; ws.tierUid = ws.uid; ws.seatKey = r.work && m.cert ? r.org + ":" + m.cert.cid : null;
       // a pass from before 7.13 that is still good: hand back the same pass with its keyed hash added
       if (r.tier !== "free" && m.pass && typeof m.pass.mac !== "string") { const { id, tier, exp, seats, org } = m.pass; r.upgraded = await signPass({ id, tier, exp: +exp, ...(seats !== undefined ? { seats } : {}), ...(org !== undefined ? { org } : {}) }); }
       return ws.send(JSON.stringify({ t: "plan", ...r }));
@@ -1521,21 +1618,44 @@ wss.on("connection", (ws) => {
       const su = Object.values(plans.setups || {}).find((x) => x.spent === sk); // a firm setup link stops working when it expires
       if (su && now > su.exp) return ws.send(JSON.stringify({ t: "redeemed", error: "This setup link has expired. Ask Raazdar for a new one" }));
       let orgPub;
-      if (v.tier === "work") { orgPub = typeof m.org === "string" && unb64(m.org).length === RAW_LEN ? m.org : null; if (!orgPub) return ws.send(JSON.stringify({ t: "redeemed", error: "bad request" })); }
+      if (v.tier === "work") { orgPub = orgKeyOk(m.org) ? m.org : null; if (!orgPub) return ws.send(JSON.stringify({ t: "redeemed", error: "bad request" })); }
+      // RZ-09A1DC: check the code fits this account BEFORE it is spent
+      if (v.tier === "work" && m.coadmin) return ws.send(JSON.stringify({ t: "redeemed", error: "Only your organisation's owner can use a Work code. Give it to them: it is still unused." }));
+      const held = m.cur && (await passOk(m.cur)) && m.cur.id === ws.uid && +m.cur.exp > now ? m.cur : null;
+      if (held && held.tier === "work" && v.tier === "plus" && !m.force) return ws.send(JSON.stringify({ t: "redeemed", error: "This is a Plus code and you have a Work plan, which already includes Plus. The code is still unused: give it to someone else.", plusOnWork: true }));
       // renewing: time is added to a valid pass of the same kind (and a Work pass keeps its organisation)
       let base = now, seats = v.seats;
-      const cur = m.cur && (await passOk(m.cur)) && m.cur.id === ws.uid && m.cur.tier === v.tier && +m.cur.exp > now ? m.cur : null;
-      if (cur) { base = +cur.exp; if (v.tier === "work") { orgPub = cur.org; seats = Math.max(seats, cur.seats || 0); } }
+      const cur = held && held.tier === v.tier ? held : null;
+      if (cur) {
+        base = +cur.exp;
+        if (v.tier === "work") {
+          orgPub = cur.org; const have = Math.max(0, (cur.seats || 1) - 1); // the pass counts the owner too (RZ-8ED0E5, F1908B, CEFC7E, FE8C8F)
+          if (v.seats < have) return ws.send(JSON.stringify({ t: "redeemed", error: `This code covers ${v.seats} colleague${v.seats === 1 ? "" : "s"}, but your organisation has ${have}. Use a code for at least ${have}: this one is still unused.` }));
+        }
+      }
       const p = { id: ws.uid, tier: v.tier, exp: Math.round(base + v.months * MONTH), ...(v.tier === "work" ? { seats: seats + 1, org: orgPub } : {}) }; // +1: the admin's own seat
-      plans.spentSet.add(sk); bump(plans.redeemed, `${v.tier}-${v.months}m`); savePlans();
-      return ws.send(JSON.stringify({ t: "redeemed", pass: await signPass(p) }));
+      plans.spentSet.add(sk); bump(plans.redeemed, `${v.tier}-${v.months}m`);
+      const signed = await signPass(p); plans.passOf = plans.passOf || {}; plans.passOf[sk] = passHash(signed); savePlans(); // so a refund can cancel the pass
+      return ws.send(JSON.stringify({ t: "redeemed", pass: signed }));
       } finally { redeeming.delete(sk); }
+    }
+    if (m.t === "orgrekey") { // the owner gives the firm a new key after an admin leaves (RZ-821609): the old key stops counting
+      await plansReady;
+      const p = m.pass;
+      if (!(await passOk(p)) || p.id !== ws.uid || p.tier !== "work" || !p.org || +p.exp <= Date.now() || !orgKeyOk(m.npub) || m.npub === p.org) return ws.send(JSON.stringify({ t: "orgrekeyed", error: "bad request" }));
+      const old = orgIdOf(p.org);
+      if (!(await verify(unb64(p.org), m.osig, new TextEncoder().encode(`rzrekey1|${old}|${m.npub}`)))) return ws.send(JSON.stringify({ t: "orgrekeyed", error: "bad request" }));
+      plans.revokedOrg = [...new Set([...(plans.revokedOrg || []), old])].slice(-20000);
+      plans.revokedPass = [...new Set([...(plans.revokedPass || []), passHash(p)])].slice(-20000);
+      const np = await signPass({ id: p.id, tier: "work", exp: +p.exp, seats: p.seats, org: m.npub }); savePlans();
+      return ws.send(JSON.stringify({ t: "orgrekeyed", pass: np }));
     }
     if (m.t === "revoke") { // Work admin removes a colleague's seat (stored only as org + random certificate number)
       await plansReady;
       const p = m.pass;
       if (!(await passOk(p)) || p.tier !== "work" || !p.org || typeof m.cid !== "string" || !/^[A-Za-z0-9_-]{8,32}$/.test(m.cid)) return ws.send(JSON.stringify({ t: "revoked", error: "bad request" }));
       const org = orgIdOf(p.org);
+      if ((plans.revokedOrg || []).includes(org)) return ws.send(JSON.stringify({ t: "revoked", error: "not an admin" }));
       // the owner (pass holder) may revoke directly; co-admins prove they hold the organisation key
       if (p.id !== ws.uid && !(await verify(unb64(p.org), m.osig, new TextEncoder().encode(`rzrevoke1|${org}|${m.cid}`)))) return ws.send(JSON.stringify({ t: "revoked", error: "not an admin" })); plans.revokedSet.add(org + ":" + m.cid);
       for (const [k, v] of seatsInUse) if (k.startsWith(org + ":") && v.cid === m.cid) seatsInUse.delete(k);
@@ -1544,12 +1664,15 @@ wss.on("connection", (ws) => {
     if (m.t === "delete_account") {
       const u = db.users[ws.uid];
       if (ws.dev) { // a linked device erasing itself removes only itself
-        if (u && u.devs) delete u.devs[ws.dev]; dropQueue(ws.addr); save();
+        if (u && u.devs) delete u.devs[ws.dev]; if (u) u.devGone = [...new Set([...(u.devGone || []), ws.dev])].slice(-8); dropQueue(ws.addr); save();
         ws.send(JSON.stringify({ t: "deleted" })); return ws.close();
       }
       for (const d of Object.keys((u && u.devs) || {})) dropQueue(ws.uid + "." + d);
       for (const ws2 of wss.clients) if (ws2.uid === ws.uid && ws2.dev) try { ws2.close(4004, "unlinked"); } catch {}
       if (u && u.dl) { gone.set(ws.uid, Date.now()); for (const [k, t] of gone) if (Date.now() - t > 30 * 864e5) gone.delete(k); }
+      plans.mk = plans.mk || {}; plans.mk[hid(ws.uid)] = [Date.now()]; savePlans(); // erased for good: nobody can bring this ID back (not even with its public keys)
+      for (const [k, b] of blobs) if (b.own === ws.uid) { blobBytes -= b.buf.length; blobs.delete(k); } // its uploaded files go too (RZ-9B3554)
+      for (const [k, t] of upTokens) if (t.uid === ws.uid) upTokens.delete(k);
       delete db.users[ws.uid]; dropQueue(ws.uid); save(); wakeIdx.t = 0;
       ws.send(JSON.stringify({ t: "deleted" })); ws.close();
     }
@@ -1573,3 +1696,13 @@ server.listen(PORT, HOST, () => {
   // The only log line. No requests, IDs or addresses are ever logged.
   console.log(`Raazdar v5 listening on ${HOST}:${PORT} (storage: ${persistent ? "disk" : "RAM only"})`);
 });
+if (ONION_PORT) { // the same app for Tor, on its own port (see ONION_PORT)
+  const onion = http.createServer((req, res) => { req.socket.rzOnion = true; server.emit("request", req, res); });
+  onion.on("upgrade", (req, socket, head) => {
+    req.socket.rzOnion = true;
+    if (new URL(req.url, "http://x").pathname !== "/ws") return socket.destroy();
+    wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
+  });
+  onion.on("error", () => {}); // port taken: the main port keeps working
+  onion.listen(ONION_PORT, HOST);
+}
