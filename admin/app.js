@@ -38,7 +38,7 @@ async function pkGet(o) { // Face ID -> proof for the server
   const c = await navigator.credentials.get({ publicKey: { challenge: u2b(o.challenge), rpId: o.rpId, allowCredentials: o.allow.map((id) => ({ type: "public-key", id: u2b(id) })), userVerification: "required", timeout: 120000 } });
   return { id: c.id, clientDataJSON: b2u(c.response.clientDataJSON), authenticatorData: b2u(c.response.authenticatorData), signature: b2u(c.response.signature) };
 }
-const pkErr = (e) => e && e.name === "NotAllowedError" ? "Cancelled, or Face ID didn't match." : e && e.name === "InvalidStateError" ? "This device already has a passkey for this panel." : (e && e.message) || "Passkey didn't work";
+const pkErr = (e, adding) => e && e.name === "NotAllowedError" ? (adding ? "The passkey wasn't saved. Tap the button again and approve with Face ID. Still failing? On your iPhone check Settings → your name → iCloud → Passwords (Keychain) is on." : "Cancelled, or Face ID didn't go through. Tap the button and try again.") : e && e.name === "InvalidStateError" ? "This device already has a passkey for this panel." : (e && e.message) || "Passkey didn't work";
 // The sign-in challenge is fetched before the tap, so Safari lets Face ID start straight from the button.
 let pkLogin = null, pkTimer = 0;
 async function pkPrepare() {
@@ -82,19 +82,26 @@ async function loadPasskeys() {
       try { await api("pk_remove", { id: b.dataset.pkrm }); toast("Passkey removed", "ok"); loadPasskeys(); } catch (e) { handle(e); }
     });
     $("#pkprivate").textContent = j.private ? "Private mode is on: the panel opens only on your own devices (Tailscale)." : "Private mode is off: anyone can reach this sign-in page (it can't be opened without your passkey or key). To hide it completely, run on the server: raazdar-admin private on";
-    $("#pkadd").disabled = !PK_OK; if (!PK_OK) $("#pkadd").textContent = "This browser can't make passkeys";
+    pkPrepAdd(); $("#pkadd").disabled = !PK_OK; if (!PK_OK) $("#pkadd").textContent = "This browser can't make passkeys";
   } catch (e) { handle(e); }
+}
+// Safari (iPhone) starts Face ID only straight from a tap, with no waiting for the server in between. So the
+// challenge is fetched beforehand (and renewed every 100 s), and the tap goes directly to Face ID.
+let pkAddOpts = null, pkAddTimer = 0;
+async function pkPrepAdd() {
+  clearTimeout(pkAddTimer); pkAddOpts = null; if (!PK_OK || !SESSION) return;
+  try { pkAddOpts = await api("pk_begin_add"); pkAddTimer = setTimeout(pkPrepAdd, 100e3); } catch {}
 }
 $("#pkadd").onclick = async () => {
   try {
-    const o = await api("pk_begin_add");
+    const o = pkAddOpts || await api("pk_begin_add"); pkAddOpts = null;
     const c = await navigator.credentials.create({ publicKey: { challenge: u2b(o.challenge), rp: o.rp, user: { id: u2b(o.user.id), name: o.user.name, displayName: o.user.displayName },
       pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }], authenticatorSelection: { residentKey: "preferred", userVerification: "required" },
       attestation: "none", excludeCredentials: o.exclude.map((id) => ({ type: "public-key", id: u2b(id) })), timeout: 120000 } });
     const j = await api("pk_add", { name: $("#pkname").value.trim(), clientDataJSON: b2u(c.response.clientDataJSON), attestationObject: b2u(c.response.attestationObject) });
-    $("#pkname").value = "";
+    $("#pkname").value = ""; pkPrepAdd();
     toast(j.first ? "Passkey added. From now on the panel opens with Face ID; add a backup on a second device." : "Passkey added", "ok"); loadPasskeys();
-  } catch (e) { if (e.status !== undefined) handle(e); else toast(pkErr(e), "bad"); }
+  } catch (e) { pkPrepAdd(); if (e.status !== undefined) handle(e); else toast(pkErr(e, true), "bad"); }
 };
 
 // ---------- sign in / out ----------
