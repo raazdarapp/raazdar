@@ -13,11 +13,16 @@
 <body>
 
 <!-- Sign in -->
+<div id="stepup" class="modal hidden"><div class="modal-card"><h3>Confirm it's you</h3><p class="muted">This action needs Face ID (or your fingerprint or device PIN). One check covers risky actions for 10 minutes.</p><div class="row"><button class="btn gold" id="su-go">Confirm with Face ID</button><button class="btn ghost" id="su-no">Cancel</button></div><p class="err" id="su-err"></p></div></div>
 <section id="login" class="login">
   <div class="login-card">
     <img src="/icon.svg" alt="" class="login-logo">
     <h1>Owner panel</h1>
     <p class="muted">Raazdar server administration. Everything here is about the server, never about users.</p>
+    <div id="pk-login" class="hidden">
+      <button class="btn gold wide" id="pkgo" type="button">Sign in with passkey (Face ID)</button>
+      <p class="tiny muted" style="text-align:center;margin:10px 0"><a href="#" id="pkusekey">Use the admin key instead</a></p>
+    </div>
     <form id="login-form" autocomplete="off">
       <label class="field"><span>Admin key</span>
         <input id="key" data-eye name="rz-owner-secret" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your admin key"></label>
@@ -370,6 +375,14 @@
         <p class="tiny muted">On the server: <code>raazdar-sentry investigate</code> (last 7 days) · <code>raazdar-sentry unban ADDRESS</code> · <code>raazdar-sentry trust ADDRESS</code> (your office) · <code>raazdar-sentry accept</code> (after you add an SSH key yourself)</p>
       </div>
       <div class="grid2">
+        <div class="card">
+          <div class="card-h"><h3>Passkeys (Face ID)</h3><span id="pkpill" class="pill"></span></div>
+          <p class="muted">Sign in with Face ID, fingerprint or your device PIN instead of the key. The secret never leaves your device, so it can't be guessed, leaked or phished. Once you add one, the admin key alone no longer opens this panel, and risky actions (bans, codes, refunds, backups, settings) ask for Face ID again.</p>
+          <div id="pklist" class="pklist"></div>
+          <div class="row"><label class="field"><span>Name for this device</span><input id="pkname" maxlength="40" placeholder="Mohit's iPhone"></label><button class="btn gold" id="pkadd">Add a passkey on this device</button></div>
+          <p class="tiny muted">Add a second one on another device (a laptop or iPad) as a backup. Lost every device? On the server run <code>raazdar-admin reset-passkeys</code>, then sign in with the admin key.</p>
+          <p class="tiny muted" id="pkprivate"></p>
+        </div>
         <div class="card">
           <div class="card-h"><h3>Two-step sign-in</h3><span id="tspill" class="pill"></span></div>
           <p class="muted">Ask for a 6-digit code from an authenticator app (Google Authenticator, Microsoft Authenticator, Authy) as well as the admin key. A leaked key alone is then useless.</p>

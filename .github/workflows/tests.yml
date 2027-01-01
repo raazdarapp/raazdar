@@ -11,7 +11,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      ONION_PORT: "0" # each test server here has its own port; the Tor port (PORT+1) would collide with the next one
+      ONION_PORT: "0" # each test server here has its own port; the Tor port (PORT+1) and
+      ADMIN_PORT: "0" # the private owner-panel door (PORT+2) would collide with the next one
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

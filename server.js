@@ -21,6 +21,9 @@ const HOST = process.env.HOST || "127.0.0.1";           // localhost only: reach
 // Tor's onion service gets its own local port (Dec 2026, RZ-05ABEC/C59CDF/C72C63): requests arriving there come
 // straight from Tor, not through Caddy, so their address headers are never trusted (anyone could write them).
 const ONION_PORT = process.env.ONION_PORT === "0" ? 0 : +process.env.ONION_PORT || PORT + 1;
+// The owner panel's private door (localhost only): Tailscale forwards the owner's own devices here. When private mode
+// is on (raazdar-admin private on), the public address answers "not found" for /admin (see ADMIN_PRIVATE_FLAG).
+const ADMIN_PORT = process.env.ADMIN_PORT === "0" ? 0 : +process.env.ADMIN_PORT || PORT + 2;
 const DATA_FILE = process.env.DATA_FILE || "memory";     // "memory" = RAM only, nothing on disk
 const PUBLIC_DIR = path.join(__dirname, "public");
 const MAX_ENV = 6 * 1024 * 1024;             // max size of one sealed envelope (base64): photos ~0.7 MB, files up to 2 MB become ~3.6 MB
@@ -341,11 +344,38 @@ async function loadPlans() {
   try { if (!fs.existsSync(ADMIN_FILE)) fs.writeFileSync(ADMIN_FILE, crypto.randomBytes(24).toString("base64url") + "\n", { mode: 0o600 }); } catch {}
 }
 const plansReady = loadPlans().then((r) => { try { privMark(); } catch {} return r; });
-const adminLock = { t: 0, n: 0, until: 0 };
 // ---- owner panel: sessions, two-step login (authenticator app), 24-hour history ----
 // The admin key (or key + 6-digit code) is exchanged for a short-lived session token kept in RAM only.
 const adminSessions = new Map(); // token -> { exp }
 const ADMIN_IDLE = 30 * 60e3, TOTP_FILE = path.join(STATE_DIR, "admin.totp");
+// ---- owner-panel passkeys (Face ID / fingerprint). Once one exists, the admin key alone no longer opens the panel. ----
+const WA = require("./lib/webauthn.js");
+const PASSKEY_FILE = path.join(STATE_DIR, "admin.passkeys.json"), ADMIN_PRIVATE_FLAG = path.join(STATE_DIR, "admin.private");
+function passkeys() { try { const a = JSON.parse(fs.readFileSync(PASSKEY_FILE, "utf8")); return Array.isArray(a) ? a : []; } catch { return []; } }
+function savePasskeys(a) { fs.writeFileSync(PASSKEY_FILE + ".tmp", JSON.stringify(a), { mode: 0o600 }); fs.renameSync(PASSKEY_FILE + ".tmp", PASSKEY_FILE); }
+const adminPrivate = () => { try { return fs.existsSync(ADMIN_PRIVATE_FLAG); } catch { return false; } };
+const paChallenges = new Map(); // one-time passkey challenges (RAM only, 2 minutes)
+function paChallenge(kind, rp, tok = "") {
+  const now = Date.now(); for (const [k, v] of paChallenges) if (v.exp < now) paChallenges.delete(k);
+  if (paChallenges.size > 200) paChallenges.clear();
+  const c = crypto.randomBytes(32).toString("base64url"); paChallenges.set(c, { kind, rp: rp.rpId, tok, exp: now + 120e3 }); return c;
+}
+function paTake(c, kind, rp, tok = "") { const v = paChallenges.get(String(c || "")); paChallenges.delete(String(c || "")); return !!v && v.kind === kind && v.rp === rp.rpId && v.tok === tok && v.exp > Date.now(); }
+function adminRp(req) { // the address the owner's browser is on; a passkey belongs to one address
+  const h = String(req.headers.host || "").toLowerCase(), host = h.replace(/:\d+$/, "");
+  if (!/^[a-z0-9.-]{1,200}$/.test(host) || /^\d+(\.\d+){3}$/.test(host)) return null;
+  const local = host === "localhost" && !req.headers["x-forwarded-proto"];
+  return { rpId: host, origin: (local ? "http://" : "https://") + h };
+}
+const STEPUP_OPS = new Set(["ban", "unban", "rotatekey", "totp_disable", "totp_enable", "backup", "seclogs", "vouchers", "revoke", "refund", "cancel", "setup_make", "setup_cancel", "private", "invite_make", "invite_revoke", "remove", "notice", "rule", "legal", "alerts", "pk_begin_add", "pk_add", "pk_remove"]);
+const STEPUP_MS = +process.env.STEPUP_MS || 10 * 60e3; // a Face ID check covers risky actions for 10 minutes
+// wrong tries are counted per address, so an attacker locks out only themselves (the owner keeps working)
+const adminLocks = new Map();
+function lockOf(req) {
+  const k = req.socket.rzAdmin ? "private" : (clientIp(req) || "hidden"); let l = adminLocks.get(k);
+  if (!l) { if (adminLocks.size > 5000) adminLocks.clear(); l = { t: 0, n: 0, until: 0 }; adminLocks.set(k, l); } return l;
+}
+const panicTokens = new Map(); // one-tap "That wasn't me" links sent with each sign-in alert (RAM only, 24 hours)
 const TB32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 const b32enc = (buf) => { let bits = 0, val = 0, out = ""; for (const b of buf) { val = (val << 8) | b; bits += 8; while (bits >= 5) { out += TB32[(val >>> (bits - 5)) & 31]; bits -= 5; } } if (bits) out += TB32[(val << (5 - bits)) & 31]; return out; };
 const b32dec = (str) => { let bits = 0, val = 0; const out = []; for (const c of String(str).replace(/=+$/, "").toUpperCase()) { const i = TB32.indexOf(c); if (i < 0) continue; val = (val << 5) | i; bits += 5; if (bits >= 8) { out.push((val >>> (bits - 8)) & 255); bits -= 8; } } return Buffer.from(out); };
@@ -522,7 +552,7 @@ const metrics = { req: 0, e4: 0, e5: 0, r429: 0, reg: 0, threats: 0, adminFail: 
 const threatTimes = [];
 function clientIp(req) { // Our Caddy setup removes visitors' addresses. It adds X-Rz-Sentry-IP only to requests that are attacks
   // by their address (scanner paths, injection) and to owner-panel requests, and removes it from all others.
-  if (req.socket.rzOnion) return ""; // onion visitors: Tor hides their address, and their headers prove nothing
+  if (req.socket.rzOnion || req.socket.rzAdmin) return ""; // the owner's private door (Tailscale) has no public address; onion visitors: Tor hides their address, and their headers prove nothing
   const ra = String(req.socket.remoteAddress || ""), proxied = /^(127\.|::1$|::ffff:127\.)/.test(ra);
   const x = proxied ? String(req.headers["x-rz-sentry-ip"] || String(req.headers["x-forwarded-for"] || "").split(",")[0]).trim() : ra.replace(/^::ffff:/, "");
   return /^[0-9a-f.:]{3,45}$/i.test(x) && !/^(127\.|::1$)/.test(x) ? x : "";
@@ -597,13 +627,15 @@ let dailyDirty = false;
 // ---- owner alerts to the owner's phone (ntfy app): server events only, never user content ----
 const ALERT_FILE = path.join(STATE_DIR, "alerts.json"), alertLast = new Map();
 const alertCfg = () => { try { const j = JSON.parse(fs.readFileSync(ALERT_FILE, "utf8")); return j && /^[A-Za-z0-9_-]{20,64}$/.test(j.topic) ? j : null; } catch { return null; } };
-function alert(title, msg, { prio = 3, tag = "bell", key = "", every = 0 } = {}) {
+const NTFY = process.env.NTFY_BASE || "https://ntfy.sh"; // tests point this at a stand-in
+function alert(title, msg, { prio = 3, tag = "bell", key = "", every = 0, action = "" } = {}) {
   const c = alertCfg(); if (!c) return false;
   if (key && every) { const l = alertLast.get(key) || 0; if (Date.now() - l < every) return false; alertLast.set(key, Date.now()); }
   if (c.mute && c.mute[tag]) return false;
   for (const topic of [c.topic, c.backup].filter((t) => /^[A-Za-z0-9_-]{20,64}$/.test(t || ""))) try { // the owner's phone, plus a backup person if set
-    const body = String(msg).slice(0, 1000), req = https.request({ host: "ntfy.sh", path: "/" + topic, method: "POST", timeout: 10000,
-      headers: { Title: String(title).replace(/[^\x20-\x7e]/g, "").slice(0, 120), Priority: String(prio), Tags: tag, "Content-Length": Buffer.byteLength(body) } });
+    const body = String(msg).slice(0, 1000), u = new URL(NTFY), mod = u.protocol === "http:" ? http : https;
+    const req = mod.request({ host: u.hostname, port: u.port || undefined, path: "/" + topic, method: "POST", timeout: 10000,
+      headers: { Title: String(title).replace(/[^\x20-\x7e]/g, "").slice(0, 120), Priority: String(prio), Tags: tag, ...(action ? { Actions: action } : {}), "Content-Length": Buffer.byteLength(body) } });
     req.on("error", () => {}); req.on("timeout", () => req.destroy()); req.end(body);
   } catch {}
   return true;
@@ -977,47 +1009,127 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Length": b.buf.length }); return res.end(b.buf);
     }
     // ---- owner's admin panel (/admin). Shows counts only: this server holds no user identities. ----
+    const adminPath = url.pathname === "/admin" || url.pathname === "/admin/" || /^\/admin\/[a-z]+\.(js|css)$/.test(url.pathname) || url.pathname.startsWith("/api/admin/");
+    if (adminPath && adminPrivate() && !req.socket.rzAdmin) { res.writeHead(404, { "Content-Type": "text/plain" }); return res.end("Not found"); } // private mode: only the owner's own devices (Tailscale) see the panel
     if (url.pathname === "/admin" || url.pathname === "/admin/") {
       res.setHeader("X-Robots-Tag", "noindex, nofollow");
       return sendFile(res, path.join(__dirname, "admin", "index.html"));
     }
     if (req.method === "GET" && /^\/admin\/[a-z]+\.(js|css)$/.test(url.pathname)) return sendFile(res, path.join(__dirname, url.pathname));
+    // One tap on "That wasn't me" in a sign-in alert: everyone is signed out and the admin key is replaced (not shown).
+    // Passkeys still work, so the real owner can sign straight back in; the intruder's session and the old key are dead.
+    if (req.method === "POST" && url.pathname === "/api/owner-panic") {
+      const t = String(url.searchParams.get("t") || ""), v = panicTokens.get(t);
+      if (!v || v.exp < Date.now()) return sendJson(res, 404, { error: "This link has expired" });
+      panicTokens.clear(); const n = adminSessions.size; adminSessions.clear();
+      try { fs.writeFileSync(ADMIN_FILE, crypto.randomBytes(24).toString("base64url") + "\n", { mode: 0o600 }); } catch {}
+      if (v.ip) secAppend("threats.log", `${new Date().toISOString()} ${v.ip} owner panel sign-in rejected by the owner`);
+      secLog("owner panel: 'That wasn't me' tapped: " + n + " session(s) ended, admin key replaced" + (v.ip ? ", " + v.ip + " reported to Sentry" : ""));
+      alert("Owner panel secured", "Everyone was signed out and the admin key was replaced." + (passkeys().length ? " Sign in with your passkey (Face ID)." : " On the server run: cat /var/lib/raazdar/admin.key") + (v.ip ? " The address that signed in will be blocked." : ""), { prio: 4, tag: "lock" });
+      return sendJson(res, 200, { ok: true });
+    }
     if (url.pathname.startsWith("/api/admin/")) {
       await plansReady;
       if (req.method !== "POST" || req.headers.origin && req.headers.origin !== "https://" + (req.headers.host || "") && req.headers.origin !== "http://" + (req.headers.host || "")) return sendJson(res, 403, { error: "forbidden" });
       const now = Date.now();
       const op0 = url.pathname.slice(11), tok = String(req.headers["x-admin-session"] || ""), sess = tok && adminSessions.get(tok);
-      // the lock stops key guessing; it must not throw out an owner who is already signed in (security fix, Dec 2026)
-      if (adminLock.until > now && !(sess && sess.exp > now)) return sendJson(res, 429, { error: "Locked for a few minutes after wrong keys" });
-      let key = ""; try { key = fs.readFileSync(ADMIN_FILE, "utf8").trim(); } catch {}
-      const given = Buffer.from(String(req.headers["x-admin-key"] || "")), want = Buffer.from(key);
-      const keyOk = !!key && given.length === want.length && crypto.timingSafeEqual(given, want), tsec = totpSecret();
-      let authed = !!(sess && sess.exp > now);
-      if (authed && now - (sess.born || now) > 12 * 3600e3) { adminSessions.delete(tok); authed = false; } // signed in at most 12 hours in a row
-      if (authed) sess.exp = now + ADMIN_IDLE; // sliding 30-minute idle timeout
-      else if (keyOk && op0 === "login") { // key (+ 6-digit code when two-step login is on) -> session
-        if (tsec && !totpOk(tsec, req.headers["x-admin-otp"])) { // wrong codes count toward the lock too, or a stolen key could guess all 1,000,000 codes (security fix, Dec 2026)
-          if (now - adminLock.t > 15 * 60e3) { adminLock.t = now; adminLock.n = 0; }
-          if (++adminLock.n >= 8) { adminLock.until = now + 15 * 60e3; alert("Owner panel locked", "Wrong 6-digit codes with the right admin key. The panel is locked for 15 minutes. If this wasn't you, change the admin key now.", { prio: 5, tag: "warning", key: "lock", every: 15 * 60e3 }); }
-          threat(req, "owner panel wrong 6-digit code");
-          secLog("owner panel: right key but wrong 6-digit code from " + (clientIp(req) || "a hidden address")); return sendJson(res, 401, { error: tsec && !req.headers["x-admin-otp"] ? "otp" : "Wrong 6-digit code" }); }
-        const t = randomId().replace(/[+/=]/g, ""); adminSessions.set(t, { exp: now + ADMIN_IDLE, born: now }); secLog("owner panel: signed in" + (tsec ? " (two-step)" : "") + " from " + (clientIp(req) || "?")); trustIp(req); alert("Owner panel sign-in", "Someone signed in to the owner panel" + (tsec ? " with the key and the 6-digit code" : " with the admin key") + ". If this wasn't you, change the admin key now.", { tag: "key" });
-        return sendJson(res, 200, { session: t, twoStep: !!tsec, idleMin: ADMIN_IDLE / 60e3 });
-      } else if (keyOk && !tsec) authed = true; // scripts may still use the key directly while two-step login is off
-      if (!authed && !req.headers["x-admin-key"]) // no key given: an owner-panel tab whose session ended (it refreshes every 15 s). Not a guess,
-        return sendJson(res, 401, { error: "Signed out. Please sign in again." }); // so it doesn't count toward the lock (false "8 wrong admin keys" alerts, Dec 2026)
-      if (!authed) {
-        threat(req, "owner panel wrong key");
-        if (now - adminLock.t > 15 * 60e3) { adminLock.t = now; adminLock.n = 0; }
-        if (++adminLock.n >= 8) { adminLock.until = now + 15 * 60e3; alert("Owner panel locked", "8 wrong admin keys in 15 minutes. The panel is locked for 15 minutes. If this wasn't you, change the admin key.", { prio: 4, tag: "warning", key: "lock", every: 15 * 60e3 }); }
-        // a failed owner-panel login is an attack on us, not a user: record where it came from
-        secLog("owner panel: wrong key from " + (clientIp(req) || "a hidden address") + (adminLock.until > now ? " (panel locked 15 min)" : ""));
-        return sendJson(res, 401, { error: "Wrong admin key" });
+      const lk = lockOf(req), pks = passkeys(), rp = adminRp(req);
+      // Once any passkey exists, the key alone opens nothing. One exception: the private door (Tailscale), on an address
+      // that has no passkey yet, so the owner can move there and add one (only their own devices can reach that door).
+      const pkOn = pks.length > 0 && !(req.socket.rzAdmin && !(rp && pks.some((k) => k.rp === rp.rpId)));
+      // wrong tries lock out only the address that made them, never an owner who is already signed in
+      if (lk.until > now && !(sess && sess.exp > now)) return sendJson(res, 429, { error: "Too many wrong tries from this address. Try again in 15 minutes." });
+      const fail = (what, msg) => {
+        threat(req, "owner panel " + what); // Sentry blocks addresses that keep trying
+        if (now - lk.t > 15 * 60e3) { lk.t = now; lk.n = 0; }
+        if (++lk.n >= 8 && lk.until <= now) { lk.until = now + 15 * 60e3; alert("Someone is guessing your admin key", "8 wrong tries from one address in 15 minutes. That address is locked out and Sentry will block it. You can still sign in as normal. " + (pks.length ? "Your passkey keeps the panel safe even if the key leaked." : "Turn on a passkey (Face ID) in the owner panel: Security & server."), { prio: 4, tag: "warning", key: "lock", every: 60 * 60e3 }); }
+        secLog("owner panel: " + what + " from " + (clientIp(req) || (req.socket.rzAdmin ? "a private device" : "a hidden address")) + (lk.until > now ? " (that address is locked out for 15 min)" : ""));
+        return sendJson(res, 401, { error: msg });
+      };
+      const newSession = (how) => {
+        const t = randomId().replace(/[+/=]/g, ""); adminSessions.set(t, { exp: now + ADMIN_IDLE, born: now, step: how === "passkey" ? now : 0 });
+        const ip = clientIp(req); secLog("owner panel: signed in with " + how + " from " + (ip || (req.socket.rzAdmin ? "a private device" : "?"))); trustIp(req);
+        const pt = crypto.randomBytes(24).toString("base64url"); panicTokens.set(pt, { exp: now + 24 * 3600e3, ip }); for (const [k, v] of panicTokens) if (v.exp < now) panicTokens.delete(k);
+        const host = process.env.PUBLIC_HOST || "raazdar.app";
+        alert("Owner panel sign-in", "Someone signed in to the owner panel with " + (how === "passkey" ? "a passkey" : how) + (req.socket.rzAdmin ? " from one of your private devices" : "") + ". If this wasn't you, tap \"That wasn't me\": everyone is signed out and the key is changed.", { tag: "key", action: `http, That wasn't me, https://${host}/api/owner-panic?t=${pt}, method=POST, clear=true` });
+        return t;
+      };
+      // ---- passkey sign-in (before any key): the browser proves it holds a passkey made for this address ----
+      if (op0 === "pk_login_begin" || op0 === "pk_login_finish") {
+        const b = await readBody(req, 16 * 1024);
+        if (!rp) return sendJson(res, 400, { error: "Open the panel by its name, not by an IP address" });
+        const mine = pks.filter((k) => k.rp === rp.rpId);
+        if (op0 === "pk_login_begin") return sendJson(res, 200, mine.length ? { challenge: paChallenge("login", rp), rpId: rp.rpId, allow: mine.map((k) => k.id) } : { none: true, any: pks.length > 0 });
+        const cred = mine.find((k) => k.id === String(b.id || ""));
+        if (!cred) return fail("unknown passkey", "That passkey isn't registered here");
+        let c = ""; try { c = JSON.parse(WA.unb64u(b.clientDataJSON).toString("utf8")).challenge; } catch {}
+        if (!paTake(c, "login", rp)) return fail("expired passkey challenge", "That took too long. Try again.");
+        try { cred.signCount = WA.verifyAssertion(b, cred, { challenge: c, origin: rp.origin, rpId: rp.rpId }); } catch (e) { return fail("passkey check failed", "Passkey check failed: " + e.message); }
+        cred.last = now; savePasskeys(pks.map((k) => (k.id === cred.id ? cred : k)));
+        return sendJson(res, 200, { session: newSession("passkey"), twoStep: true, passkey: true, idleMin: ADMIN_IDLE / 60e3 });
       }
+      if (sess && sess.exp > now && now - (sess.born || now) > 12 * 3600e3) adminSessions.delete(tok); // signed in at most 12 hours in a row
+      let authed = !!(sess && sess.exp > now && adminSessions.has(tok));
+      if (authed) sess.exp = now + ADMIN_IDLE; // sliding 30-minute idle timeout
+      else if (req.headers["x-admin-key"]) {
+        let key = ""; try { key = fs.readFileSync(ADMIN_FILE, "utf8").trim(); } catch {}
+        const given = Buffer.from(String(req.headers["x-admin-key"] || "").trim()), want = Buffer.from(key);
+        const keyOk = !!key && given.length === want.length && crypto.timingSafeEqual(given, want), tsec = totpSecret();
+        if (!keyOk) return fail("wrong key", "Wrong admin key");
+        if (pkOn) { // a leaked key opens nothing
+          secLog("owner panel: right key but passkeys are on, from " + (clientIp(req) || "?"));
+          return sendJson(res, 401, { error: "passkey", msg: "This panel opens with your passkey (Face ID). Lost your phone? On the server run: raazdar-admin reset-passkeys" });
+        }
+        if (op0 !== "login" && !tsec) authed = true; // scripts may still use the key directly while no passkey or 6-digit code is set
+        else if (op0 !== "login") return sendJson(res, 401, { error: "Signed out. Please sign in again." });
+        else if (tsec && !totpOk(tsec, req.headers["x-admin-otp"])) { // wrong codes count too, or a stolen key could guess all 1,000,000 codes
+          if (!req.headers["x-admin-otp"]) return sendJson(res, 401, { error: "otp" });
+          return fail("right key but wrong 6-digit code", "Wrong 6-digit code");
+        }
+        else return sendJson(res, 200, { session: newSession(tsec ? "the key and the 6-digit code" : "the admin key"), twoStep: !!tsec, idleMin: ADMIN_IDLE / 60e3 });
+      }
+      if (!authed) return sendJson(res, 401, { error: "Signed out. Please sign in again." }); // a tab whose session ended; not a guess
+      // risky actions need a fresh Face ID check (once a passkey exists), so a stolen session alone can't do damage
+      if (pkOn && STEPUP_OPS.has(op0) && !(sess && sess.step && now - sess.step < STEPUP_MS)) return sendJson(res, 403, { error: "stepup" });
       const body = await readBody(req, 64 * 1024); // signed-in owner only; an email reply can be several KB
       const op = op0;
       if (op === "logout") { adminSessions.delete(tok); return sendJson(res, 200, { ok: true }); }
       if (op === "history") return sendJson(res, 200, { points: adminHistory });
+      // ---- passkeys: list, add (Face ID on this device), remove; and the Face ID check before risky actions ----
+      if (op === "pk_list") return sendJson(res, 200, { passkeys: passkeys().map((k) => ({ id: k.id, name: k.name, rp: k.rp, added: k.added, last: k.last || null, here: !!rp && k.rp === rp.rpId })), here: rp && rp.rpId, private: adminPrivate() });
+      if (op === "pk_begin_add" || op === "stepup_begin") {
+        if (!rp) return sendJson(res, 400, { error: "Open the panel by its name, not by an IP address" });
+        const all = passkeys(), mine = all.filter((k) => k.rp === rp.rpId);
+        if (op === "stepup_begin") return sendJson(res, 200, mine.length ? { challenge: paChallenge("stepup", rp, tok), rpId: rp.rpId, allow: mine.map((k) => k.id) } : { none: true });
+        if (all.length >= 10) return sendJson(res, 400, { error: "10 passkeys is the most. Remove an old one first." });
+        let uid = ""; try { uid = fs.readFileSync(PASSKEY_FILE + ".user", "utf8").trim(); } catch {}
+        if (!/^[A-Za-z0-9_-]{22,}$/.test(uid)) { uid = crypto.randomBytes(16).toString("base64url"); fs.writeFileSync(PASSKEY_FILE + ".user", uid, { mode: 0o600 }); }
+        return sendJson(res, 200, { challenge: paChallenge("add", rp, tok), rp: { id: rp.rpId, name: "Raazdar owner panel" }, user: { id: uid, name: "owner@" + rp.rpId, displayName: "Raazdar owner" }, exclude: mine.map((k) => k.id) });
+      }
+      if (op === "stepup_finish") {
+        const mine = passkeys().filter((k) => rp && k.rp === rp.rpId), cred = mine.find((k) => k.id === String(body.id || ""));
+        let c = ""; try { c = JSON.parse(WA.unb64u(body.clientDataJSON).toString("utf8")).challenge; } catch {}
+        if (!cred || !paTake(c, "stepup", rp, tok)) return sendJson(res, 400, { error: "That took too long. Try again." });
+        try { cred.signCount = WA.verifyAssertion(body, cred, { challenge: c, origin: rp.origin, rpId: rp.rpId }); } catch (e) { return sendJson(res, 400, { error: "Passkey check failed: " + e.message }); }
+        cred.last = now; savePasskeys(passkeys().map((k) => (k.id === cred.id ? cred : k))); if (sess) sess.step = now;
+        return sendJson(res, 200, { ok: true, minutes: STEPUP_MS / 60e3 });
+      }
+      if (op === "pk_add") {
+        let c = ""; try { c = JSON.parse(WA.unb64u(body.clientDataJSON).toString("utf8")).challenge; } catch {}
+        if (!rp || !paTake(c, "add", rp, tok)) return sendJson(res, 400, { error: "That took too long. Try again." });
+        let k; try { k = WA.verifyRegistration(body, { challenge: c, origin: rp.origin, rpId: rp.rpId }); } catch (e) { return sendJson(res, 400, { error: "Couldn't add the passkey: " + e.message }); }
+        const all = passkeys(); if (all.some((x) => x.id === k.id)) return sendJson(res, 400, { error: "That passkey is already added" });
+        const name = String(body.name || "").replace(/[^\p{L}\p{N} .,'()-]/gu, "").trim().slice(0, 40) || "Passkey " + (all.length + 1);
+        all.push({ ...k, rp: rp.rpId, name, added: now }); savePasskeys(all); if (sess) sess.step = now;
+        secLog("owner panel: passkey added (" + name + ")"); alert("Passkey added to the owner panel", `"${name}" can now open the owner panel. If this wasn't you, run on the server: raazdar-admin reset-passkeys`, { prio: 4, tag: "key" });
+        return sendJson(res, 200, { ok: true, count: all.length, first: all.length === 1 });
+      }
+      if (op === "pk_remove") {
+        const all = passkeys(), k = all.find((x) => x.id === String(body.id || "")); if (!k) return sendJson(res, 404, { error: "No such passkey" });
+        savePasskeys(all.filter((x) => x !== k)); secLog("owner panel: passkey removed (" + k.name + ")");
+        alert("Passkey removed from the owner panel", `"${k.name}" can no longer open the owner panel.` + (all.length === 1 ? " No passkeys are left: the admin key opens the panel again." : ""), { prio: 4, tag: "key" });
+        return sendJson(res, 200, { ok: true, count: all.length - 1 });
+      }
       if (op === "reports") { // the inbox: newest first, with deadlines
         const list = Object.entries(plans.reports || {}).map(([k, v]) => ({ ticket: k, t: v.t, cat: v.cat, catName: REPORT_CATS[v.cat], about: v.about, text: v.text, contact: v.contact, src: v.src, status: v.status, notes: v.notes || [], reply: v.reply || "", ackAt: v.ackAt || null, doneAt: v.doneAt || null, mail: v.mail ? { from: v.mail.from, name: v.mail.name, subject: v.mail.subject } : null, thread: v.thread || [], draft: v.draft || "" }));
         list.sort((a, b) => b.t - a.t); return sendJson(res, 200, { reports: list });
@@ -1104,7 +1216,7 @@ const server = http.createServer(async (req, res) => {
         fs.writeFileSync(TOTP_FILE, sec + "\n", { mode: 0o600 }); secLog("owner panel: two-step login turned on"); return sendJson(res, 200, { ok: true });
       }
       if (op === "totp_disable") {
-        if (!tsec || !totpOk(tsec, body.code)) return sendJson(res, 400, { error: "Wrong 6-digit code" });
+        const tsec = totpSecret(); if (!tsec || !totpOk(tsec, body.code)) return sendJson(res, 400, { error: "Wrong 6-digit code" });
         try { fs.unlinkSync(TOTP_FILE); } catch {} secLog("owner panel: two-step login turned off"); return sendJson(res, 200, { ok: true });
       }
       if (op === "backup") { // business data needed to move servers (used-code list, removed IDs, plan keys, notice). No users, no messages.
@@ -1132,7 +1244,7 @@ const server = http.createServer(async (req, res) => {
           issued: plans.issued, redeemed: plans.redeemed, paid: plans.paid || {}, payments: !!(RZP.id && RZP.secret), used: plans.spentSet.size, revoked: plans.revokedSet.size, notice: plans.notice || "",
           limits: LIMITS, calls: !!(process.env.TURN_SECRET && process.env.TURN_HOST),
           caps: { users: MAX_USERS, sockets: MAX_CONNS, queueMB: Math.round(GLOBAL_QUEUE_BYTES / 1048576), filesMB: Math.round(BLOB_TOTAL / 1048576) }, freeMB: Math.round(memAvailable() / 1048576), tight: memTight(),
-          disk: diskInfo(), twoStep: !!totpSecret(), alerts: !!alertCfg(),
+          disk: diskInfo(), twoStep: !!totpSecret(), passkeys: passkeys().length, adminPrivate: adminPrivate(), alerts: !!alertCfg(),
           reports: (() => { const r = Object.values(plans.reports || {}), open = r.filter((x) => !["resolved", "closed"].includes(x.status)); return { open: open.length, fresh: r.filter((x) => x.status === "new").length, overdue: open.filter((x) => Date.now() - x.t > 15 * 864e5).length, child: open.filter((x) => x.cat === "child").length }; })(), banned: (plans.banned || []).length, linked: Object.values(db.users).reduce((n, u) => n + (u.dl ? u.dl.devs.length : 0), 0), node: process.version, persistent: !!persistent,
         });
       }
@@ -1696,6 +1808,15 @@ server.listen(PORT, HOST, () => {
   // The only log line. No requests, IDs or addresses are ever logged.
   console.log(`Raazdar v5 listening on ${HOST}:${PORT} (storage: ${persistent ? "disk" : "RAM only"})`);
 });
+if (ADMIN_PORT) { // the owner panel's private door, reached through Tailscale (see ADMIN_PORT): the panel and nothing else
+  const adm = http.createServer((req, res) => {
+    req.socket.rzAdmin = true; const p = new URL(req.url, "http://x").pathname;
+    if (p === "/admin" || p === "/admin/" || /^\/admin\/[a-z]+\.(js|css)$/.test(p) || p.startsWith("/api/admin/") || p === "/icon.svg" || p === "/qr.js") return server.emit("request", req, res);
+    if (p === "/") { res.writeHead(302, { Location: "/admin" }); return res.end(); }
+    res.writeHead(404, { "Content-Type": "text/plain" }); res.end("Not found");
+  });
+  adm.on("error", () => {}); adm.listen(ADMIN_PORT, "127.0.0.1");
+}
 if (ONION_PORT) { // the same app for Tor, on its own port (see ONION_PORT)
   const onion = http.createServer((req, res) => { req.socket.rzOnion = true; server.emit("request", req, res); });
   onion.on("upgrade", (req, socket, head) => {

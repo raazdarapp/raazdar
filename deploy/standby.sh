@@ -20,7 +20,7 @@ set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "Run as root"; exit 1; }
 LIVE=$(readlink -f /var/lib/raazdar 2>/dev/null || echo /var/lib/raazdar)
 INBOX=/var/lib/raazdar-standby; KEY=/root/.ssh/raazdar_standby
-FILES="plans.json admin.key admin.totp alerts.json"
+FILES="plans.json admin.key admin.totp admin.passkeys.json admin.passkeys.json.user alerts.json"
 
 case "${1:-}" in
 receive)
@@ -30,7 +30,7 @@ receive)
 # Only thing the main server's key may run here: unpack one copy into the standby inbox.
 set -euo pipefail
 D=/var/lib/raazdar-standby; T=$(mktemp -d "$D/.in.XXXX")
-head -c 50000000 | tar -xzf - -C "$T" --no-same-owner --no-overwrite-dir plans.json admin.key admin.totp alerts.json 2>/dev/null || true
+head -c 50000000 | tar -xzf - -C "$T" --no-same-owner --no-overwrite-dir plans.json admin.key admin.totp admin.passkeys.json admin.passkeys.json.user alerts.json 2>/dev/null || true
 [ -s "$T/plans.json" ] || { rm -rf "$T"; echo "empty copy"; exit 1; }
 python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$T/plans.json" 2>/dev/null || { rm -rf "$T"; echo "damaged copy"; exit 1; }
 chmod 600 "$T"/*; rm -rf "$D/latest"; mv "$T" "$D/latest"; date +%s > "$D/latest/.received"; echo "ok"

@@ -8,11 +8,12 @@ const sum = (o) => Object.values(o || {}).reduce((a, b) => a + b, 0);
 const nf = (n) => Number(n || 0).toLocaleString("en-IN");
 const dur = (s) => s >= 86400 ? Math.floor(s / 86400) + "d " + Math.floor((s % 86400) / 3600) + "h" : s >= 3600 ? Math.floor(s / 3600) + "h " + Math.floor((s % 3600) / 60) + "m" : Math.max(1, Math.floor(s / 60)) + "m";
 
-async function api(op, body = {}, extra = {}) {
+async function api(op, body = {}, extra = {}, retried = false) {
   const r = await fetch("/api/admin/" + op, { method: "POST", headers: { "Content-Type": "application/json", ...(SESSION ? { "X-Admin-Session": SESSION } : {}), ...extra }, body: JSON.stringify(body) });
   if ((r.headers.get("content-type") || "").includes("json")) {
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) { const e = new Error(j.error || "Error " + r.status); e.status = r.status; throw e; }
+    if (r.status === 403 && j.error === "stepup" && !retried) { await stepUp(); return api(op, body, extra, true); }
+    if (!r.ok) { const e = new Error(j.msg || j.error || "Error " + r.status); e.status = r.status; e.code = j.error; throw e; }
     return j;
   }
   if (!r.ok) { const e = new Error("Error " + r.status); e.status = r.status; throw e; }
@@ -29,6 +30,73 @@ function confirmBox(title, body, yes = "Confirm") {
 function download(blob, name) { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); }
 const handle = (e) => { if (e.status === 401 || e.status === 429) { signOut(); $("#lerr").textContent = e.status === 429 ? e.message : "Session ended. Sign in again."; } else toast(e.message, "bad"); };
 
+// ---------- passkeys (WebAuthn) ----------
+const b2u = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const u2b = (s) => Uint8Array.from(atob(String(s).replace(/-/g, "+").replace(/_/g, "/") + "===".slice((String(s).length + 3) % 4)), (c) => c.charCodeAt(0));
+const PK_OK = !!(window.PublicKeyCredential && navigator.credentials);
+async function pkGet(o) { // Face ID -> proof for the server
+  const c = await navigator.credentials.get({ publicKey: { challenge: u2b(o.challenge), rpId: o.rpId, allowCredentials: o.allow.map((id) => ({ type: "public-key", id: u2b(id) })), userVerification: "required", timeout: 120000 } });
+  return { id: c.id, clientDataJSON: b2u(c.response.clientDataJSON), authenticatorData: b2u(c.response.authenticatorData), signature: b2u(c.response.signature) };
+}
+const pkErr = (e) => e && e.name === "NotAllowedError" ? "Cancelled, or Face ID didn't match." : e && e.name === "InvalidStateError" ? "This device already has a passkey for this panel." : (e && e.message) || "Passkey didn't work";
+// The sign-in challenge is fetched before the tap, so Safari lets Face ID start straight from the button.
+let pkLogin = null, pkTimer = 0;
+async function pkPrepare() {
+  clearTimeout(pkTimer); if (!PK_OK || SESSION) return;
+  try {
+    const j = await api("pk_login_begin"); pkLogin = j.none ? null : j;
+    $("#pk-login").classList.toggle("hidden", !pkLogin); $("#login-form").classList.toggle("hidden", !!pkLogin && !$("#login-form").dataset.forced);
+    if (j.none && j.any) $("#lerr").textContent = "The passkeys for this panel belong to another address. Open the panel there, or sign in with the key if no passkey is set.";
+    if (pkLogin) pkTimer = setTimeout(pkPrepare, 100e3); // challenges last 2 minutes
+  } catch {}
+}
+$("#pkgo").onclick = async () => {
+  $("#lerr").textContent = ""; if (!pkLogin) return pkPrepare();
+  try {
+    const proof = await pkGet(pkLogin); pkLogin = null;
+    const j = await api("pk_login_finish", proof); SESSION = j.session; sessionStorage.setItem("rzsess", SESSION); await enter();
+  } catch (e) { $("#lerr").textContent = e.status ? e.message : pkErr(e); pkPrepare(); }
+};
+$("#pkusekey").onclick = (e) => { e.preventDefault(); $("#login-form").dataset.forced = "1"; $("#login-form").classList.remove("hidden"); $("#key").focus(); };
+let suPending = null;
+async function stepUp() { // risky action: Face ID again (covers 10 minutes)
+  const o = await api("stepup_begin", {}, {}, true);
+  if (o.none) { const e = new Error("This action needs a passkey made on this address. Add one in Security & server."); throw e; }
+  $("#su-err").textContent = ""; $("#stepup").classList.remove("hidden");
+  return new Promise((res, rej) => {
+    const close = () => { $("#stepup").classList.add("hidden"); $("#su-go").onclick = $("#su-no").onclick = null; };
+    $("#su-no").onclick = () => { close(); rej(Object.assign(new Error("Cancelled"), { status: 0 })); };
+    $("#su-go").onclick = async () => {
+      try { const proof = await pkGet(o); await api("stepup_finish", proof, {}, true); close(); res(); }
+      catch (e) { $("#su-err").textContent = e.status ? e.message : pkErr(e); if (e.status) { close(); rej(e); } }
+    };
+  });
+}
+async function loadPasskeys() {
+  try {
+    const j = await api("pk_list"), n = j.passkeys.length;
+    $("#pkpill").className = "pill " + (n ? "ok" : "warn"); $("#pkpill").textContent = n ? n + " on" : "None";
+    $("#pklist").innerHTML = j.passkeys.map((k) => `<div class="pkrow"><div><b>${esc(k.name)}</b><div class="tiny muted">${esc(k.rp)}${k.here ? "" : " (another address)"} · added ${new Date(k.added).toLocaleDateString("en-IN")}${k.last ? " · last used " + new Date(k.last).toLocaleString("en-IN") : ""}</div></div><button class="btn ghost sm" data-pkrm="${esc(k.id)}">Remove</button></div>`).join("") || `<p class="tiny muted">No passkeys yet. Right now the admin key${j.here ? "" : ""} opens this panel.</p>`;
+    $$("[data-pkrm]").forEach((b) => b.onclick = async () => {
+      if (!(await confirmBox("Remove this passkey?", n === 1 ? "It's the last one: the admin key alone will open the panel again." : "That device will no longer open the panel.", "Remove"))) return;
+      try { await api("pk_remove", { id: b.dataset.pkrm }); toast("Passkey removed", "ok"); loadPasskeys(); } catch (e) { handle(e); }
+    });
+    $("#pkprivate").textContent = j.private ? "Private mode is on: the panel opens only on your own devices (Tailscale)." : "Private mode is off: anyone can reach this sign-in page (it can't be opened without your passkey or key). To hide it completely, run on the server: raazdar-admin private on";
+    $("#pkadd").disabled = !PK_OK; if (!PK_OK) $("#pkadd").textContent = "This browser can't make passkeys";
+  } catch (e) { handle(e); }
+}
+$("#pkadd").onclick = async () => {
+  try {
+    const o = await api("pk_begin_add");
+    const c = await navigator.credentials.create({ publicKey: { challenge: u2b(o.challenge), rp: o.rp, user: { id: u2b(o.user.id), name: o.user.name, displayName: o.user.displayName },
+      pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }], authenticatorSelection: { residentKey: "preferred", userVerification: "required" },
+      attestation: "none", excludeCredentials: o.exclude.map((id) => ({ type: "public-key", id: u2b(id) })), timeout: 120000 } });
+    const j = await api("pk_add", { name: $("#pkname").value.trim(), clientDataJSON: b2u(c.response.clientDataJSON), attestationObject: b2u(c.response.attestationObject) });
+    $("#pkname").value = "";
+    toast(j.first ? "Passkey added. From now on the panel opens with Face ID; add a backup on a second device." : "Passkey added", "ok"); loadPasskeys();
+  } catch (e) { if (e.status !== undefined) handle(e); else toast(pkErr(e), "bad"); }
+};
+
 // ---------- sign in / out ----------
 async function signIn(ev) {
   if (ev) ev.preventDefault();
@@ -40,7 +108,8 @@ async function signIn(ev) {
     SESSION = j.session; sessionStorage.setItem("rzsess", SESSION); $("#key").value = ""; $("#otp").value = "";
     await enter();
   } catch (e) {
-    if (e.message === "otp") { $("#otp-wrap").classList.remove("hidden"); $("#otp").focus(); $("#lerr").textContent = "Enter the 6-digit code from your authenticator app."; }
+    if (e.code === "passkey") { $("#lerr").textContent = e.message; pkPrepare(); }
+    else if (e.message === "otp") { $("#otp-wrap").classList.remove("hidden"); $("#otp").focus(); $("#lerr").textContent = "Enter the 6-digit code from your authenticator app."; }
     else $("#lerr").textContent = e.message;
   } finally { $("#go").disabled = false; }
 }
@@ -53,6 +122,7 @@ async function signOut() {
   if (SESSION) api("logout").catch(() => {});
   SESSION = ""; sessionStorage.removeItem("rzsess");
   $("#shell").classList.add("hidden"); $("#login").classList.remove("hidden"); $("#otp-wrap").classList.add("hidden");
+  pkPrepare();
 }
 $("#login-form").onsubmit = signIn;
 $("#out").onclick = signOut;
@@ -102,7 +172,7 @@ async function refresh() {
     if (s.tight) warn.push("Memory is low: new sign-ups and big files are being refused until it frees up");
     if (s.disk && s.disk.freeGB < 2) warn.push("Disk almost full (" + s.disk.freeGB + " GB free)");
     if (!s.calls) warn.push("Calls relay is off: voice and video calls won't connect");
-    if (!s.twoStep) warn.push("Two-step sign-in is off for this panel (Security & server)");
+    if (!s.passkeys) warn.push("No passkey yet: anyone with the admin key" + (s.twoStep ? " and your 6-digit code" : "") + " can open this panel. Add one in Security & server");
     if (s.sockets > s.caps.sockets * 0.8) warn.push("Connections near the limit");
     const rp = s.reports || {};
     if (rp.child) warn.unshift(rp.child + " open child-safety report" + (rp.child > 1 ? "s" : "") + ": act now (Reports)");
@@ -383,6 +453,7 @@ $("#aloff").onclick = async () => { if (await confirmBox("Turn off phone alerts?
 
 // ---------- settings ----------
 function settings(s) {
+  if (!settings.pk) { settings.pk = 1; loadPasskeys(); }
   $("#tspill").className = "pill " + (s.twoStep ? "ok" : "warn"); $("#tspill").textContent = s.twoStep ? "On" : "Off";
   $("#ts-on").classList.toggle("hidden", !s.twoStep); $("#ts-off").classList.toggle("hidden", s.twoStep || !$("#ts-setup").classList.contains("hidden"));
   const kv = (k, v) => `<b>${esc(k)}</b><span>${esc(v)}</span>`;
@@ -559,4 +630,4 @@ let PRIV0 = false; try { PRIV0 = !!localStorage.getItem("rz-priv"); } catch {}
 setPriv(PRIV0);
 
 // ---------- start ----------
-if (SESSION) enter().then(() => { const v = location.hash.slice(1); if (VIEWS[v]) show(v); });
+if (SESSION) enter().then(() => { const v = location.hash.slice(1); if (VIEWS[v]) show(v); }); else pkPrepare();

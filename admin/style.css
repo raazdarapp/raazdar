@@ -232,3 +232,5 @@ input.secret-in.shown { -webkit-text-security: none; text-security: none; }
 .ivitem code { word-break: break-all; display: block; margin-top: 4px; }
 .st.open { color: var(--ok); } .st.used { color: var(--muted); } .st.expired, .st.revoked { color: var(--faint); }
 .famrow { justify-content: space-between; border-bottom: 1px solid var(--line); padding: 6px 0; }
+.pklist { display: grid; gap: 8px; margin: 10px 0 14px; }
+.pkrow { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line2); border-radius: 12px; }
