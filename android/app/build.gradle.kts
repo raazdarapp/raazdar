@@ -50,7 +50,7 @@ android {
 dependencies {
     implementation("androidx.webkit:webkit:1.11.0")
     // "Hide my IP": Tor built into the app (Guardian Project, the same Tor used by Orbot)
-    implementation("info.guardianproject:tor-android:0.4.8.17.2")
+    implementation("info.guardianproject:tor-android:0.4.9.18.1")
     implementation("info.guardianproject:jtorctl:0.4.5.7")
     implementation("androidx.localbroadcastmanager:localbroadcastmanager:1.1.0")
 }
